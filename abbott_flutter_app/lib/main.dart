@@ -150,6 +150,7 @@ class _MainScreenState extends State<MainScreen> {
   int _autoTotalCount = 0;
   int _autoTotalSpent = 0;
   String _autoActiveServerLabel = '';
+  bool _isMobilePanelExpanded = false;
   final List<_ParallelWorkerSlot> _parallelWorkers = [];
 
   List<String> _hospitals = List.from(kDefaultHospitals);
@@ -1949,6 +1950,7 @@ class _MainScreenState extends State<MainScreen> {
       _isAutoRunning = true;
       _isAutoPaused = false;
       _autoStopRequested = false;
+      _isMobilePanelExpanded = false;
       _autoDoneCount = 0;
       _autoTotalCount = totalToRun;
       _autoTotalSpent = 0;
@@ -3581,6 +3583,14 @@ class _MainScreenState extends State<MainScreen> {
               ),
             ),
           IconButton.filledTonal(
+            tooltip: 'Mở lại link gốc',
+            iconSize: 17,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.home_rounded, color: Color(0xFF5EEAD4)),
+            onPressed: () => _reloadOriginalEventUrl(showNotice: true),
+          ),
+          const SizedBox(width: 4),
+          IconButton.filledTonal(
             tooltip: 'Cài đặt',
             iconSize: 18,
             visualDensity: VisualDensity.compact,
@@ -4662,21 +4672,279 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Widget _buildControlPanel() {
+    final screenH = MediaQuery.of(context).size.height;
+    final hasPerson = _people.isNotEmpty;
+    final currentName = hasPerson
+        ? (_people[_currentPersonIndex]['name'] ?? 'Người #${_currentPersonIndex + 1}')
+        : 'Chưa có danh sách';
+
     return Container(
-      margin: const EdgeInsets.fromLTRB(10, 2, 10, 6),
-      padding: const EdgeInsets.all(7),
+      margin: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: _glassDecoration(radius: 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildAutoPilotCard(isDesktop: false),
-          const SizedBox(height: 4),
-          _buildPhoneAndOtpCard(isDesktop: false),
-          const SizedBox(height: 4),
-          _buildHospitalAndSubmitCard(isDesktop: false),
-          const SizedBox(height: 4),
-          _buildAttendeeCard(isDesktop: false),
+          // Thanh tiêu đề gọn: Người hiện tại + Auto + Nút Mở rộng / Thu gọn
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: hasPerson ? _showPersonSelectionSheet : _showSettingsDialog,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF5EEAD4),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          hasPerson
+                              ? '#${_currentPersonIndex + 1}/${_people.length}'
+                              : '0/0',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFF06211D),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _isAutoRunning && _autoStatusText.isNotEmpty
+                              ? _autoStatusText
+                              : currentName,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (_isAutoRunning)
+                SizedBox(
+                  height: 26,
+                  child: FilledButton(
+                    onPressed: () {
+                      setState(() {
+                        _autoStopRequested = true;
+                        _isAutoPaused = false;
+                      });
+                    },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.redAccent.shade700,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: Size.zero,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(7)),
+                    ),
+                    child: const Text('Dừng',
+                        style: TextStyle(
+                            fontSize: 10.5, fontWeight: FontWeight.bold)),
+                  ),
+                )
+              else
+                SizedBox(
+                  height: 26,
+                  child: FilledButton.icon(
+                    onPressed: hasPerson ? _openAutoRunDialog : null,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF0EA5E9),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: Size.zero,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(7)),
+                    ),
+                    icon: const Icon(Icons.smart_toy_rounded, size: 13),
+                    label: const Text('Auto',
+                        style: TextStyle(
+                            fontSize: 10.5, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              const SizedBox(width: 6),
+              InkWell(
+                onTap: () => setState(
+                    () => _isMobilePanelExpanded = !_isMobilePanelExpanded),
+                borderRadius: BorderRadius.circular(7),
+                child: Container(
+                  height: 26,
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _isMobilePanelExpanded ? 'Thu gọn' : 'Mở rộng',
+                        style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF5EEAD4)),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        _isMobilePanelExpanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.keyboard_arrow_up_rounded,
+                        size: 16,
+                        color: const Color(0xFF5EEAD4),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          // Dải nút thao tác nhanh 1-chạm (luôn hiển thị gọn, không che WebView)
+          if (!_isMobilePanelExpanded)
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: FilledButton(
+                      onPressed: (_isGettingPhone || _isLoadingService)
+                          ? null
+                          : _getPhoneNumber,
+                      style: FilledButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: Text(
+                        _isGettingPhone ? '...' : 'Lấy Số',
+                        style: const TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: FilledButton(
+                      onPressed: _isGettingOtp ? _cancelOtpWaiting : _getOtp,
+                      style: FilledButton.styleFrom(
+                        backgroundColor:
+                            _isGettingOtp ? Colors.orange.shade800 : null,
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: Text(
+                        _isGettingOtp
+                            ? 'Dừng'
+                            : (_currentOtp.isNotEmpty ? _currentOtp : 'OTP'),
+                        style: const TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: FilledButton(
+                      onPressed: hasPerson ? _fillCurrentPersonInWeb : null,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF5EEAD4),
+                        foregroundColor: const Color(0xFF06211D),
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: const Text('Điền',
+                          style: TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: SizedBox(
+                    height: 32,
+                    child: FilledButton(
+                      onPressed: _submitFormInWeb,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFF0ABFC),
+                        foregroundColor: const Color(0xFF1E0824),
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      child: const Text('Gửi',
+                          style: TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                SizedBox(
+                  width: 34,
+                  height: 32,
+                  child: IconButton.filledTonal(
+                    tooltip: 'Người tiếp theo',
+                    padding: EdgeInsets.zero,
+                    iconSize: 18,
+                    style: IconButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
+                    icon: const Icon(Icons.navigate_next_rounded),
+                    onPressed: hasPerson
+                        ? () {
+                            setState(() {
+                              _currentPersonIndex =
+                                  (_currentPersonIndex + 1) % _people.length;
+                            });
+                          }
+                        : null,
+                  ),
+                ),
+              ],
+            )
+          else
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: (screenH * 0.45).clamp(220.0, 420.0),
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildAutoPilotCard(isDesktop: false),
+                    const SizedBox(height: 6),
+                    _buildPhoneAndOtpCard(isDesktop: false),
+                    const SizedBox(height: 6),
+                    _buildHospitalAndSubmitCard(isDesktop: false),
+                    const SizedBox(height: 6),
+                    _buildAttendeeCard(isDesktop: false),
+                    const SizedBox(height: 6),
+                    _buildQuickCopySection(),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

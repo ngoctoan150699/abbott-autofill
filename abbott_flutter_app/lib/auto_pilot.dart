@@ -12,6 +12,7 @@ class AutoRunConfig {
   final int maxRetriesPerPerson;
   final List<OtpServiceItem> serverQueue;
   final int initialBalance;
+  final int concurrency;
 
   const AutoRunConfig({
     required this.saveFolder,
@@ -22,6 +23,7 @@ class AutoRunConfig {
     required this.maxRetriesPerPerson,
     required this.serverQueue,
     required this.initialBalance,
+    this.concurrency = 1,
   });
 }
 
@@ -292,6 +294,7 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
   bool _startFromCurrent = false;
   bool _autoSwitchServer = true;
   bool _autoSubmit = true;
+  int _concurrency = 1;
 
   bool _isLoading = true;
   String? _loadError;
@@ -733,7 +736,64 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
                       ),
                       const SizedBox(height: 10),
 
-                      // 6. Tùy chọn tự động
+                      // 6. Chế độ chạy (Tuần tự / Song song cùng lúc)
+                      if (Platform.isWindows) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.04),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.08)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Row(
+                                children: [
+                                  Icon(Icons.bolt_rounded,
+                                      size: 17, color: Color(0xFFFDE047)),
+                                  SizedBox(width: 6),
+                                  Text(
+                                    'Số luồng chạy cùng lúc:',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final opt in [
+                                    (1, 'Tuần tự (1)'),
+                                    (3, '3 luồng'),
+                                    (5, '5 luồng'),
+                                    (10, '10 luồng'),
+                                    (999, 'Tất cả cùng lúc'),
+                                  ])
+                                    ChoiceChip(
+                                      label: Text(opt.$2,
+                                          style:
+                                              const TextStyle(fontSize: 11)),
+                                      selected: _concurrency == opt.$1,
+                                      onSelected: (_) => setState(
+                                          () => _concurrency = opt.$1),
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+
+                      // 7. Tùy chọn tự động
                       SwitchListTile(
                         dense: true,
                         contentPadding:
@@ -814,6 +874,9 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
                                     queue.length > 3 ? queue.length : 3,
                                 serverQueue: queue,
                                 initialBalance: _balance,
+                                concurrency: _concurrency >= 999
+                                    ? count
+                                    : _concurrency,
                               ),
                             );
                           },

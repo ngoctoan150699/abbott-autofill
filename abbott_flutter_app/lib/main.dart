@@ -5808,7 +5808,7 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
       backgroundColor: const Color(0xFF101827),
       surfaceTintColor: const Color(0xFF5EEAD4),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
       child: ConstrainedBox(
         constraints: const BoxConstraints(
           maxWidth: 860,
@@ -5819,7 +5819,7 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
           child: Container(
             width: double.maxFinite,
             height: 720,
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -5855,6 +5855,7 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
                 ),
                 child: TabBar(
                   indicatorSize: TabBarIndicatorSize.tab,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
                   indicator: BoxDecoration(
                     color: const Color(0xFF5EEAD4),
                     borderRadius: BorderRadius.circular(9),
@@ -5862,11 +5863,11 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
                   labelColor: const Color(0xFF06211D),
                   unselectedLabelColor: Colors.white70,
                   labelStyle:
-                      const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
                   unselectedLabelStyle: const TextStyle(
                       fontSize: 11, fontWeight: FontWeight.w600),
                   tabs: [
-                    Tab(text: 'DS Người (${_people.length})'),
+                    Tab(text: 'DS (${_people.length})'),
                     const Tab(text: 'Bệnh Viện'),
                     const Tab(text: 'Cấu Hình'),
                   ],
@@ -5957,61 +5958,75 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
                 ),
               ),
               const SizedBox(height: 6),
+              SizedBox(
+                height: 36,
+                child: FilledButton.icon(
+                  onPressed: _parsePastedData,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.add_task_rounded, size: 16),
+                  label: const Text(
+                    'Phân tích & Thêm vào DS',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
               Row(
                 children: [
                   Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _parsePastedData,
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                      ),
-                      icon: const Icon(Icons.add_task_rounded, size: 16),
-                      label: const Text('Phân tích & Thêm vào DS',
-                          style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      setState(() {
-                        _people.add({
-                          'name': '',
-                          'department': kDepartments.first,
-                          'otherDepartment': '',
-                          'role': kTitles.first,
-                          'hospital': _selectedHospital,
-                        });
-                      });
-                    },
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
-                    label: const Text('+ Thêm người',
-                        style: TextStyle(fontSize: 11)),
-                  ),
-                  if (_people.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
+                    child: OutlinedButton.icon(
                       onPressed: () {
-                        setState(() => _people.clear());
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                              content: Text('Đã xóa toàn bộ danh sách!')),
-                        );
+                        setState(() {
+                          _people.add({
+                            'name': '',
+                            'department': kDepartments.first,
+                            'otherDepartment': '',
+                            'role': kTitles.first,
+                            'hospital': _selectedHospital,
+                          });
+                        });
                       },
                       style: OutlinedButton.styleFrom(
                         visualDensity: VisualDensity.compact,
-                        foregroundColor: Colors.redAccent,
-                        side: const BorderSide(color: Colors.redAccent),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
-                      icon: const Icon(Icons.delete_sweep_rounded, size: 16),
-                      label: const Text('Xóa hết',
-                          style: TextStyle(fontSize: 11)),
+                      icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                      label: const Text('+ Thêm người',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5)),
+                    ),
+                  ),
+                  if (_people.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          setState(() => _people.clear());
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text('Đã xóa toàn bộ danh sách!')),
+                          );
+                        },
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          foregroundColor: Colors.redAccent,
+                          side: const BorderSide(color: Colors.redAccent),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        icon: const Icon(Icons.delete_sweep_rounded, size: 16),
+                        label: const Text('Xóa hết',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5)),
+                      ),
                     ),
                   ],
                 ],

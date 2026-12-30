@@ -1839,7 +1839,10 @@ class _MainScreenState extends State<MainScreen> {
           as RenderRepaintBoundary?;
       if (boundary == null) return null;
 
-      final image = await boundary.toImage(pixelRatio: 1.5);
+      await WidgetsBinding.instance.endOfFrame;
+      await Future.delayed(const Duration(milliseconds: 200));
+
+      final image = await boundary.toImage(pixelRatio: 3.0);
       final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
       if (byteData == null) return null;
@@ -3020,7 +3023,9 @@ class _MainScreenState extends State<MainScreen> {
       final boundary =
           boundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
       if (boundary == null) return null;
-      final image = await boundary.toImage(pixelRatio: 1.2);
+      await WidgetsBinding.instance.endOfFrame;
+      await Future.delayed(const Duration(milliseconds: 200));
+      final image = await boundary.toImage(pixelRatio: 3.0);
       final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
       if (byteData == null) return null;
@@ -4693,6 +4698,10 @@ class _MainScreenState extends State<MainScreen> {
         initialOtpTimeout: _otpTimeoutSeconds,
         initialViotpServiceId: _viotpServiceId,
         initialHupsmsServiceId: _hupsmsServiceId,
+        initialEventUrl: _originalEventUrl.trim().isNotEmpty
+            ? _originalEventUrl.trim()
+            : _urlController.text.trim(),
+        initialScreenshotFolder: _screenshotSaveFolder,
       ),
     );
 
@@ -4718,6 +4727,16 @@ class _MainScreenState extends State<MainScreen> {
         }
         if (result.containsKey('hupsmsServiceId')) {
           _hupsmsServiceId = result['hupsmsServiceId'];
+        }
+        if (result['eventUrl'] != null &&
+            result['eventUrl'].toString().trim().isNotEmpty) {
+          final importedUrl = result['eventUrl'].toString().trim();
+          _originalEventUrl = importedUrl;
+          _urlController.text = importedUrl;
+        }
+        if (result['screenshotFolder'] != null &&
+            result['screenshotFolder'].toString().trim().isNotEmpty) {
+          _screenshotSaveFolder = result['screenshotFolder'].toString().trim();
         }
         if (_currentPersonIndex >= _people.length) {
           _currentPersonIndex = 0;
@@ -4786,6 +4805,8 @@ class PeopleEditorDialog extends StatefulWidget {
   final int initialOtpTimeout;
   final int? initialViotpServiceId;
   final int? initialHupsmsServiceId;
+  final String initialEventUrl;
+  final String initialScreenshotFolder;
 
   const PeopleEditorDialog({
     super.key,
@@ -4800,6 +4821,8 @@ class PeopleEditorDialog extends StatefulWidget {
     required this.initialOtpTimeout,
     this.initialViotpServiceId,
     this.initialHupsmsServiceId,
+    this.initialEventUrl = '',
+    this.initialScreenshotFolder = '',
   });
 
   @override
@@ -4816,6 +4839,9 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
   late OtpProviderType _selectedProvider;
   late TextEditingController _viotpServiceIdController;
   late TextEditingController _hupsmsServiceIdController;
+  late String _eventUrl;
+  late String _screenshotFolder;
+  int _configReloadVersion = 0;
   bool _isFetchingServices = false;
   String _viotpServiceStatus = '';
   String _hupsmsServiceStatus = '';
@@ -4849,6 +4875,8 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
         text: widget.initialHupsmsServiceId != null
             ? widget.initialHupsmsServiceId.toString()
             : '');
+    _eventUrl = widget.initialEventUrl;
+    _screenshotFolder = widget.initialScreenshotFolder;
     if (_hospitals.isEmpty) {
       _hospitals = List.from(kDefaultHospitals);
     }
@@ -5605,6 +5633,8 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
                           int.tryParse(_viotpServiceIdController.text.trim()),
                       'hupsmsServiceId':
                           int.tryParse(_hupsmsServiceIdController.text.trim()),
+                      'eventUrl': _eventUrl,
+                      'screenshotFolder': _screenshotFolder,
                     }),
                     icon: const Icon(Icons.save_rounded, size: 18),
                     label: const Text('Lưu Thay Đổi'),
@@ -6134,11 +6164,334 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
     );
   }
 
+  Map<String, dynamic> _buildFullConfigMap() {
+    return {
+      'app': 'abbott_helper',
+      'version': '1.6.5',
+      'exported_at': DateTime.now().toIso8601String(),
+      'selected_otp_provider': _selectedProvider.id,
+      'viotp_token': widget.viotpTokenController.text.trim(),
+      'viotp_service_id': int.tryParse(_viotpServiceIdController.text.trim()),
+      'hupsms_token': widget.hupsmsTokenController.text.trim(),
+      'hupsms_service_id': int.tryParse(_hupsmsServiceIdController.text.trim()),
+      'otp_timeout_seconds': _otpTimeout,
+      'event_url': _eventUrl,
+      'screenshot_save_folder': _screenshotFolder,
+      'default_hospital': _selectedHospital,
+      'hospital_list': _hospitals,
+      'people_data': _people,
+      'fill_settings': {
+        'enabled': _enabled,
+        'delays': _delays,
+      },
+    };
+  }
+
+  bool _applyFullConfigJson(String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) {
+        throw Exception('Định dạng JSON không hợp lệ.');
+      }
+      final map = Map<String, dynamic>.from(decoded);
+      setState(() {
+        if (map['selected_otp_provider'] != null) {
+          _selectedProvider =
+              OtpProviderType.fromString(map['selected_otp_provider'].toString());
+        }
+        if (map.containsKey('viotp_token') && map['viotp_token'] != null) {
+          widget.viotpTokenController.text = map['viotp_token'].toString();
+        }
+        if (map.containsKey('viotp_service_id')) {
+          final v = map['viotp_service_id'];
+          _viotpServiceIdController.text = v != null ? v.toString() : '';
+        }
+        if (map.containsKey('hupsms_token') && map['hupsms_token'] != null) {
+          widget.hupsmsTokenController.text = map['hupsms_token'].toString();
+        }
+        if (map.containsKey('hupsms_service_id')) {
+          final v = map['hupsms_service_id'];
+          _hupsmsServiceIdController.text = v != null ? v.toString() : '';
+        }
+        if (map['otp_timeout_seconds'] != null) {
+          final t = int.tryParse(map['otp_timeout_seconds'].toString());
+          if (t != null && [60, 90, 120].contains(t)) {
+            _otpTimeout = t;
+          }
+        }
+        if (map['event_url'] != null &&
+            map['event_url'].toString().trim().isNotEmpty) {
+          _eventUrl = map['event_url'].toString().trim();
+        }
+        if (map['screenshot_save_folder'] != null &&
+            map['screenshot_save_folder'].toString().trim().isNotEmpty) {
+          _screenshotFolder = map['screenshot_save_folder'].toString().trim();
+        }
+        if (map['hospital_list'] is List) {
+          final list = (map['hospital_list'] as List)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+          if (list.isNotEmpty) {
+            _hospitals = list;
+          }
+        }
+        if (map['default_hospital'] != null &&
+            map['default_hospital'].toString().trim().isNotEmpty) {
+          final h = map['default_hospital'].toString().trim();
+          _selectedHospital = h;
+          if (!_hospitals.contains(h)) {
+            _hospitals.insert(0, h);
+          }
+        }
+        if (map['people_data'] is List) {
+          _people = (map['people_data'] as List).whereType<Map>().map((e) {
+            final m = e.map((k, v) => MapEntry(k.toString(), v?.toString() ?? ''));
+            if ((m['hospital'] ?? '').isEmpty) {
+              m['hospital'] = _selectedHospital;
+            }
+            m['otherDepartment'] ??= '';
+            return m;
+          }).toList();
+        }
+        if (map['fill_settings'] is Map) {
+          final fs = Map<String, dynamic>.from(map['fill_settings']);
+          if (fs['enabled'] is Map) {
+            final en = Map<String, dynamic>.from(fs['enabled']);
+            en.forEach((k, v) => _enabled[k] = v == true);
+          }
+          if (fs['delays'] is Map) {
+            final dl = Map<String, dynamic>.from(fs['delays']);
+            dl.forEach((k, v) {
+              final numVal = int.tryParse(v.toString());
+              if (numVal != null) {
+                _delays[k] = numVal.clamp(0, 10000).toInt();
+              }
+            });
+          }
+        }
+        _configReloadVersion++;
+      });
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lỗi nhập cấu hình: $e')),
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _exportConfigToFile() async {
+    final prettyJson =
+        const JsonEncoder.withIndent('  ').convert(_buildFullConfigMap());
+    if (Platform.isWindows) {
+      final path = await AutoPilotUtils.pickSaveJsonFileWindows(
+        defaultFileName:
+            'abbott_config_${DateTime.now().year}${DateTime.now().month.toString().padLeft(2, '0')}${DateTime.now().day.toString().padLeft(2, '0')}.json',
+      );
+      if (path == null) return;
+      try {
+        await File(path).writeAsString(prettyJson, encoding: utf8, flush: true);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Đã xuất toàn bộ cấu hình ra: $path')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Lỗi lưu file cấu hình: $e')),
+          );
+        }
+      }
+    } else {
+      await Clipboard.setData(ClipboardData(text: prettyJson));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Đã copy toàn bộ cấu hình JSON vào bộ nhớ tạm! Bạn có thể dán lưu ra file/Zalo.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _importConfigFromFile() async {
+    if (Platform.isWindows) {
+      final path = await AutoPilotUtils.pickOpenJsonFileWindows();
+      if (path == null) return;
+      try {
+        final content = await File(path).readAsString(encoding: utf8);
+        if (_applyFullConfigJson(content) && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                  'Đã nhập cấu hình thành công (${_people.length} người, ${_hospitals.length} BV). Bấm "Lưu Thay Đổi" để áp dụng!'),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Lỗi đọc file cấu hình: $e')),
+          );
+        }
+      }
+    } else {
+      await _pasteConfigJson();
+    }
+  }
+
+  Future<void> _copyConfigJson() async {
+    final prettyJson =
+        const JsonEncoder.withIndent('  ').convert(_buildFullConfigMap());
+    await Clipboard.setData(ClipboardData(text: prettyJson));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã copy toàn bộ cấu hình JSON vào Clipboard!'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _pasteConfigJson() async {
+    final ctrl = TextEditingController();
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    if (clip?.text != null && clip!.text!.trim().startsWith('{')) {
+      ctrl.text = clip.text!.trim();
+    }
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF101827),
+        title: const Text('Dán JSON cấu hình để nhập',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: ctrl,
+            maxLines: 8,
+            style: const TextStyle(fontSize: 11.5),
+            decoration: const InputDecoration(
+              hintText: 'Dán nội dung JSON cấu hình vào đây...',
+              isDense: true,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Nhập cấu hình'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && ctrl.text.trim().isNotEmpty) {
+      if (_applyFullConfigJson(ctrl.text.trim()) && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Đã nhập cấu hình (${_people.length} người, ${_hospitals.length} BV). Bấm "Lưu Thay Đổi" để lưu!'),
+          ),
+        );
+      }
+    }
+    ctrl.dispose();
+  }
+
   Widget _buildConfigTab() {
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // 0. XUẤT / NHẬP TOÀN BỘ CẤU HÌNH (FORM, DS NGƯỜI, BV, API, TOKEN, URL)
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  const Color(0xFF5EEAD4).withValues(alpha: 0.12),
+                  const Color(0xFF38BDF8).withValues(alpha: 0.08),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: const Color(0xFF5EEAD4).withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.import_export_rounded,
+                        color: Color(0xFF5EEAD4), size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Xuất / Nhập toàn bộ cấu hình (Form, DS Người, BV, API, Token...)',
+                        style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF5EEAD4)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _exportConfigToFile,
+                      icon: const Icon(Icons.upload_file_rounded, size: 16),
+                      label: Text(
+                        Platform.isWindows
+                            ? 'Xuất file (.json)'
+                            : 'Xuất cấu hình',
+                        style: const TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: _importConfigFromFile,
+                      icon: const Icon(Icons.download_rounded, size: 16),
+                      label: Text(
+                        Platform.isWindows
+                            ? 'Nhập file (.json)'
+                            : 'Nhập cấu hình',
+                        style: const TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _copyConfigJson,
+                      icon: const Icon(Icons.copy_all_rounded, size: 15),
+                      label: const Text('Copy JSON',
+                          style: TextStyle(fontSize: 11.5)),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _pasteConfigJson,
+                      icon: const Icon(Icons.paste_rounded, size: 15),
+                      label: const Text('Dán JSON',
+                          style: TextStyle(fontSize: 11.5)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
           // 1. CHỌN NHÀ CUNG CẤP OTP MẶC ĐỊNH
           Container(
             padding: const EdgeInsets.all(12),
@@ -6480,7 +6833,7 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
                           SizedBox(
                             width: 82,
                             child: TextFormField(
-                              key: ValueKey('delay_${entry.key}'),
+                              key: ValueKey('delay_${entry.key}_$_configReloadVersion'),
                               initialValue: '${_delays[entry.key] ?? 700}',
                               enabled: _enabled[entry.key] ?? true,
                               keyboardType: TextInputType.number,

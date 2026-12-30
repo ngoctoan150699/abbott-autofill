@@ -198,6 +198,64 @@ if (\$result -eq [System.Windows.Forms.DialogResult]::OK) {
     return null;
   }
 
+  /// Mở hộp thoại lưu file cấu hình JSON trên Windows.
+  static Future<String?> pickSaveJsonFileWindows({
+    String defaultFileName = 'abbott_config_backup.json',
+  }) async {
+    if (!Platform.isWindows) return null;
+    try {
+      final escapedName = defaultFileName.replaceAll("'", "''");
+      final script = '''
+Add-Type -AssemblyName System.Windows.Forms
+\$dialog = New-Object System.Windows.Forms.SaveFileDialog
+\$dialog.Title = 'Xuat toan bo cau hinh Abbott Helper'
+\$dialog.Filter = 'JSON Config (*.json)|*.json|All Files (*.*)|*.*'
+\$dialog.FileName = '$escapedName'
+\$result = \$dialog.ShowDialog()
+if (\$result -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output \$dialog.FileName
+}
+''';
+      final result = await Process.run(
+        'powershell',
+        ['-NoProfile', '-STA', '-Command', script],
+        stdoutEncoding: utf8,
+      );
+      final output = result.stdout.toString().trim();
+      return output.isNotEmpty ? output : null;
+    } catch (e) {
+      debugPrint('Error picking save json file: $e');
+      return null;
+    }
+  }
+
+  /// Mở hộp thoại chọn file cấu hình JSON để nhập trên Windows.
+  static Future<String?> pickOpenJsonFileWindows() async {
+    if (!Platform.isWindows) return null;
+    try {
+      const script = '''
+Add-Type -AssemblyName System.Windows.Forms
+\$dialog = New-Object System.Windows.Forms.OpenFileDialog
+\$dialog.Title = 'Nhap cau hinh Abbott Helper (.json)'
+\$dialog.Filter = 'JSON Config (*.json)|*.json|All Files (*.*)|*.*'
+\$result = \$dialog.ShowDialog()
+if (\$result -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output \$dialog.FileName
+}
+''';
+      final result = await Process.run(
+        'powershell',
+        ['-NoProfile', '-STA', '-Command', script],
+        stdoutEncoding: utf8,
+      );
+      final output = result.stdout.toString().trim();
+      return output.isNotEmpty ? output : null;
+    } catch (e) {
+      debugPrint('Error picking open json file: $e');
+      return null;
+    }
+  }
+
   static Future<void> openFolderWindows(String folderPath) async {
     if (!Platform.isWindows || folderPath.trim().isEmpty) return;
     try {

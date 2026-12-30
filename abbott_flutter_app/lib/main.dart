@@ -590,11 +590,11 @@ class _MainScreenState extends State<MainScreen> {
         _urlController.text = target;
       });
     }
-    await _navigateToBaseUrl(target);
+    await _resetToPhonePage(target);
     if (showNotice && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Đã mở lại link sự kiện ban đầu!'),
+          content: Text('Đã quay về trang nhập SĐT (link gốc)!'),
         ),
       );
     }
@@ -1866,6 +1866,69 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  Future<bool> _clickAbbottBackIcon() async {
+    try {
+      final res = await _runScriptReturningResult('''
+        (function() {
+          const back = document.querySelector('.backIcon, .logo-item .backIcon, [class*="backIcon"]');
+          if (back && back.offsetParent !== null) {
+            back.click();
+            return true;
+          }
+          return false;
+        })();
+      ''');
+      return res == true || res == 'true' || res == 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _clearWebSession() async {
+    try {
+      await _runScriptInWeb('''
+        (function() {
+          try { localStorage.clear(); } catch (_) {}
+          try { sessionStorage.clear(); } catch (_) {}
+          try {
+            document.cookie.split(';').forEach(function(c) {
+              document.cookie = c.replace(/^ +/, '').replace(/=.*/, '=;expires=' + new Date(0).toUTCString() + ';path=/');
+            });
+          } catch (_) {}
+        })();
+      ''');
+      if (Platform.isWindows) {
+        await _windowsWebviewController?.clearCookies();
+      } else {
+        await WebViewCookieManager().clearCookies();
+      }
+    } catch (_) {}
+  }
+
+  /// Reset trang Abbott về màn hình nhập SĐT:
+  /// 1. Bấm nút `<` (.backIcon) nếu đang ở trang Thành công / Form.
+  /// 2. Xóa session/localStorage/cookie và tải lại link sự kiện ban đầu nếu vẫn chưa về trang SĐT.
+  Future<void> _resetToPhonePage(String baseUrl) async {
+    final clickedBack = await _clickAbbottBackIcon();
+    if (clickedBack) {
+      await Future.delayed(const Duration(milliseconds: 800));
+      final t = await _detectWebPageType();
+      if (t == 'PHONE_PAGE') return;
+    }
+
+    await _clearWebSession();
+    await _navigateToBaseUrl(baseUrl);
+    await Future.delayed(const Duration(milliseconds: 1200));
+
+    final t2 = await _detectWebPageType();
+    if (t2 != 'PHONE_PAGE') {
+      final clickedAgain = await _clickAbbottBackIcon();
+      if (clickedAgain) {
+        await Future.delayed(const Duration(milliseconds: 800));
+      }
+    }
+  }
+
   Future<void> _runAutoPilot(AutoRunConfig config) async {
     final baseUrl = _originalEventUrl.trim().isNotEmpty
         ? _originalEventUrl.trim()
@@ -1941,11 +2004,10 @@ class _MainScreenState extends State<MainScreen> {
                 '${usedServer.displayName} (${AutoPilotUtils.formatCurrency(usedServer.price)}đ)';
           });
 
-          // Bước 1: Tải trang sự kiện gốc
+          // Bước 1: Quay về trang nhập SĐT (bấm < .backIcon + xóa phiên + mở link gốc)
           _setAutoStatus(
-              '[${i + 1}/${_people.length}] $personName: Đang mở link sự kiện...');
-          await _navigateToBaseUrl(baseUrl);
-          await Future.delayed(const Duration(milliseconds: 1200));
+              '[${i + 1}/${_people.length}] $personName: Đang mở lại trang nhập SĐT...');
+          await _resetToPhonePage(baseUrl);
           final pageType = await _waitForPageType(
             ['PHONE_PAGE', 'FORM_PAGE'],
             timeoutMs: 15000,
@@ -2205,11 +2267,11 @@ class _MainScreenState extends State<MainScreen> {
           });
         }
 
-        // Mở lại link ban đầu sau khi gửi xong để chuẩn bị cho người tiếp theo
+        // Bấm < và mở lại link ban đầu sau khi gửi xong để chuẩn bị cho người tiếp theo
         _setAutoStatus(
-            '[${i + 1}/${_people.length}] Đang mở lại link sự kiện ban đầu...');
-        await _navigateToBaseUrl(baseUrl);
-        await Future.delayed(const Duration(milliseconds: 1200));
+            '[${i + 1}/${_people.length}] Đang bấm < quay về trang nhập SĐT...');
+        await _resetToPhonePage(baseUrl);
+        await Future.delayed(const Duration(milliseconds: 800));
       }
     } finally {
       for (final w in _parallelWorkers) {
@@ -2390,10 +2452,7 @@ class _MainScreenState extends State<MainScreen> {
           usedServer = servers[sharedServerCursor % servers.length];
           updateSlot('Mở link (${usedServer.displayName})');
 
-          Uri uri = Uri.parse(baseUrl);
-          if (!uri.hasScheme) uri = Uri.parse('https://$baseUrl');
-          await slot.controller.loadUrl(uri.toString());
-          await Future.delayed(const Duration(milliseconds: 1200));
+          await _resetToPhonePageOn(slot.controller, baseUrl);
 
           final pageType = await _waitForPageTypeOn(
             slot.controller,
@@ -2593,6 +2652,45 @@ class _MainScreenState extends State<MainScreen> {
     _setAutoStatus('Đang chạy $workerCount luồng song song (0/$_autoTotalCount)');
     await Future.wait(workers.map(runWorker));
     logs.sort((a, b) => a.index.compareTo(b.index));
+  }
+
+  Future<void> _resetToPhonePageOn(
+      win_web.WebviewController ctrl, String baseUrl) async {
+    try {
+      final clicked = await ctrl.executeScript('''
+        (function() {
+          const back = document.querySelector('.backIcon, .logo-item .backIcon, [class*="backIcon"]');
+          if (back && back.offsetParent !== null) { back.click(); return true; }
+          return false;
+        })();
+      ''');
+      if (clicked == true || clicked == 'true' || clicked == 1) {
+        await Future.delayed(const Duration(milliseconds: 800));
+        if (await _detectWebPageTypeOn(ctrl) == 'PHONE_PAGE') return;
+      }
+      await ctrl.executeScript('''
+        (function() {
+          try { localStorage.clear(); } catch (_) {}
+          try { sessionStorage.clear(); } catch (_) {}
+        })();
+      ''');
+      await ctrl.clearCookies();
+    } catch (_) {}
+    Uri uri = Uri.parse(baseUrl);
+    if (!uri.hasScheme) uri = Uri.parse('https://$baseUrl');
+    await ctrl.loadUrl(uri.toString());
+    await Future.delayed(const Duration(milliseconds: 1200));
+    if (await _detectWebPageTypeOn(ctrl) != 'PHONE_PAGE') {
+      try {
+        await ctrl.executeScript('''
+          (function() {
+            const back = document.querySelector('.backIcon, .logo-item .backIcon, [class*="backIcon"]');
+            if (back && back.offsetParent !== null) back.click();
+          })();
+        ''');
+        await Future.delayed(const Duration(milliseconds: 800));
+      } catch (_) {}
+    }
   }
 
   Future<String> _detectWebPageTypeOn(win_web.WebviewController ctrl) async {

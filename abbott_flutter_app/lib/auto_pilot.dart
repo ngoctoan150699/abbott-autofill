@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show Directory, File, Platform, Process;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'otp_service.dart';
 
 class AutoRunConfig {
@@ -73,6 +74,76 @@ class AutoRunPersonLog {
 }
 
 class AutoPilotUtils {
+  static const MethodChannel _storageChannel =
+      MethodChannel('abbott_helper/storage');
+
+  static bool isWindowsPath(String path) {
+    return RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path.trim());
+  }
+
+  static String friendlyFolderDisplay(String raw) {
+    final s = raw.trim();
+    if (s.startsWith('content://')) {
+      try {
+        final decoded = Uri.decodeComponent(s);
+        final idx = decoded.indexOf('primary:');
+        if (idx != -1) {
+          final sub = decoded.substring(idx + 'primary:'.length);
+          return sub.isEmpty ? 'Bộ nhớ trong' : 'Bộ nhớ trong / $sub';
+        }
+        final treeIdx = decoded.indexOf('/tree/');
+        if (treeIdx != -1) {
+          return decoded.substring(treeIdx + '/tree/'.length);
+        }
+      } catch (_) {}
+      return 'Thư mục Android đã chọn';
+    }
+    return s;
+  }
+
+  static Future<String?> pickFolderAndroid() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final uri = await _storageChannel.invokeMethod<String>('pickFolder');
+      if (uri != null && uri.trim().isNotEmpty) return uri.trim();
+    } catch (e) {
+      debugPrint('Error picking Android folder: $e');
+    }
+    return null;
+  }
+
+  static Future<String?> getDefaultAndroidDir() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final dir =
+          await _storageChannel.invokeMethod<String>('getDefaultAndroidDir');
+      if (dir != null && dir.trim().isNotEmpty) return dir.trim();
+    } catch (e) {
+      debugPrint('Error getting default Android dir: $e');
+    }
+    return null;
+  }
+
+  static Future<String?> saveBytesToAndroidTree({
+    required String treeUri,
+    required String fileName,
+    required String mimeType,
+    required Uint8List bytes,
+  }) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _storageChannel.invokeMethod<String>('saveBytesToTree', {
+        'treeUri': treeUri,
+        'fileName': fileName,
+        'mimeType': mimeType,
+        'bytes': bytes,
+      });
+    } catch (e) {
+      debugPrint('Error saving bytes to Android tree: $e');
+      return null;
+    }
+  }
+
   static String formatCurrency(int value) {
     final neg = value < 0;
     final absVal = value.abs();
@@ -276,13 +347,8 @@ if (\$result -eq [System.Windows.Forms.DialogResult]::OK) {
     required int totalEstimatedSpent,
   }) async {
     try {
-      final dir = Directory(saveFolder);
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
       final safeLabel = sanitizeFileName(eventLabel);
-      final filePath =
-          '${dir.path}${Platform.pathSeparator}BAO_CAO_$safeLabel.csv';
+      final csvName = 'BAO_CAO_$safeLabel.csv';
       final buf = StringBuffer();
       // UTF-8 BOM for Excel
       buf.write('\uFEFF');
@@ -312,6 +378,21 @@ if (\$result -eq [System.Windows.Forms.DialogResult]::OK) {
       }
       buf.writeln('Tong chi phi uoc tinh,$totalEstimatedSpent');
 
+      if (Platform.isAndroid && saveFolder.startsWith('content://')) {
+        final bytes = Uint8List.fromList(utf8.encode(buf.toString()));
+        return await saveBytesToAndroidTree(
+          treeUri: saveFolder,
+          fileName: csvName,
+          mimeType: 'text/csv',
+          bytes: bytes,
+        );
+      }
+
+      final dir = Directory(saveFolder);
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      final filePath = '${dir.path}${Platform.pathSeparator}$csvName';
       final file = File(filePath);
       await file.writeAsString(buf.toString(), encoding: utf8, flush: true);
       return filePath;
@@ -360,14 +441,31 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
   List<OtpServiceItem> _abbottServers = [];
   OtpServiceItem? _selectedServer;
 
+  String _rawSaveFolder = '';
+
   @override
   void initState() {
     super.initState();
-    _folderController = TextEditingController(
-      text: widget.initialSaveFolder.trim().isNotEmpty
-          ? widget.initialSaveFolder.trim()
-          : AutoPilotUtils.defaultScreenshotFolder(),
-    );
+    final initial = widget.initialSaveFolder.trim();
+    if (Platform.isAndroid && (initial.isEmpty || AutoPilotUtils.isWindowsPath(initial))) {
+      _rawSaveFolder = AutoPilotUtils.defaultScreenshotFolder();
+      _folderController = TextEditingController(text: _rawSaveFolder);
+      AutoPilotUtils.getDefaultAndroidDir().then((dir) {
+        if (dir != null && mounted && _rawSaveFolder == AutoPilotUtils.defaultScreenshotFolder()) {
+          setState(() {
+            _rawSaveFolder = dir;
+            _folderController.text = AutoPilotUtils.friendlyFolderDisplay(dir);
+          });
+        }
+      });
+    } else {
+      _rawSaveFolder = initial.isNotEmpty
+          ? initial
+          : AutoPilotUtils.defaultScreenshotFolder();
+      _folderController = TextEditingController(
+        text: AutoPilotUtils.friendlyFolderDisplay(_rawSaveFolder),
+      );
+    }
     _eventLabelController = TextEditingController(
       text: AutoPilotUtils.suggestEventLabel(widget.currentUrl),
     );
@@ -485,11 +583,12 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
 
     return Dialog(
       backgroundColor: const Color(0xFF101827),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560, maxHeight: 700),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -498,43 +597,49 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(7),
+                    padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
                       color: const Color(0xFF5EEAD4).withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(9),
                     ),
                     child: const Icon(Icons.smart_toy_rounded,
-                        color: Color(0xFF5EEAD4), size: 20),
+                        color: Color(0xFF5EEAD4), size: 18),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Chế Độ Chạy Tự Động (Auto-Pilot)',
+                          'Auto-Pilot • Chạy Tự Động',
                           style: TextStyle(
-                              fontSize: 15,
+                              fontSize: 14,
                               fontWeight: FontWeight.bold,
                               color: Colors.white),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                         Text(
-                          'Nguồn OTP: ${widget.provider.displayName} • Tự thuê số, điền OTP, chụp ảnh & gửi form',
+                          'Nguồn: ${widget.provider.displayName} • Tự thuê số, OTP, chụp ảnh & gửi',
                           style: const TextStyle(
-                              fontSize: 11, color: Colors.white54),
+                              fontSize: 10.5, color: Colors.white54),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.refresh_rounded,
-                        size: 19, color: Color(0xFF5EEAD4)),
+                        size: 18, color: Color(0xFF5EEAD4)),
+                    visualDensity: VisualDensity.compact,
                     tooltip: 'Kiểm tra lại số dư & giá server',
                     onPressed: _isLoading ? null : _loadBalanceAndServers,
                   ),
                   IconButton(
                     icon: const Icon(Icons.close_rounded,
-                        size: 20, color: Colors.white54),
+                        size: 19, color: Colors.white54),
+                    visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.pop(context),
                   ),
                 ],
@@ -692,88 +797,105 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
                         const SizedBox(height: 10),
                       ],
 
-                      // 3. Phạm vi danh sách
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.04),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.08)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.people_alt_rounded,
-                                size: 17, color: Color(0xFF5EEAD4)),
-                            const SizedBox(width: 8),
-                            const Text('Chạy từ:',
-                                style: TextStyle(
-                                    fontSize: 12, color: Colors.white70)),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: SegmentedButton<bool>(
-                                showSelectedIcon: false,
-                                style: ButtonStyle(
-                                  visualDensity: VisualDensity.compact,
-                                  textStyle: WidgetStateProperty.all(
-                                      const TextStyle(fontSize: 11)),
+                      // 3. Phạm vi danh sách (chỉ hiện chọn khi đang đứng từ người #2 trở đi)
+                      if (widget.currentPersonIndex > 0) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.04),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.08)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.people_alt_rounded,
+                                  size: 16, color: Color(0xFF5EEAD4)),
+                              const SizedBox(width: 6),
+                              const Text('Chạy:',
+                                  style: TextStyle(
+                                      fontSize: 11.5, color: Colors.white70)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SegmentedButton<bool>(
+                                  showSelectedIcon: false,
+                                  style: ButtonStyle(
+                                    visualDensity: VisualDensity.compact,
+                                    textStyle: WidgetStateProperty.all(
+                                        const TextStyle(fontSize: 10.5)),
+                                  ),
+                                  segments: [
+                                    ButtonSegment(
+                                      value: false,
+                                      label: Text('Từ #1 (${widget.totalPeople})'),
+                                    ),
+                                    ButtonSegment(
+                                      value: true,
+                                      label: Text(
+                                          'Từ #${widget.currentPersonIndex + 1} (${widget.totalPeople - widget.currentPersonIndex})'),
+                                    ),
+                                  ],
+                                  selected: {_startFromCurrent},
+                                  onSelectionChanged: (s) =>
+                                      setState(() => _startFromCurrent = s.first),
                                 ),
-                                segments: [
-                                  ButtonSegment(
-                                    value: false,
-                                    label: Text(
-                                        'Từ #1 (${widget.totalPeople} người)'),
-                                  ),
-                                  ButtonSegment(
-                                    value: true,
-                                    label: Text(
-                                        'Từ #${widget.currentPersonIndex + 1} (${widget.totalPeople - widget.currentPersonIndex} người)'),
-                                  ),
-                                ],
-                                selected: {_startFromCurrent},
-                                onSelectionChanged: (s) =>
-                                    setState(() => _startFromCurrent = s.first),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 10),
+                        const SizedBox(height: 10),
+                      ],
 
-                      // 4. Thư mục lưu ảnh chụp
+                      // 4. Thư mục lưu ảnh chụp (hỗ trợ chọn thư mục cả Windows & Android)
                       Row(
                         children: [
                           Expanded(
                             child: TextField(
                               controller: _folderController,
-                              style: const TextStyle(fontSize: 12),
+                              readOnly: _rawSaveFolder.startsWith('content://'),
+                              onChanged: (val) {
+                                if (!_rawSaveFolder.startsWith('content://')) {
+                                  _rawSaveFolder = val.trim();
+                                }
+                              },
+                              style: const TextStyle(fontSize: 11.5),
                               decoration: const InputDecoration(
-                                labelText: 'Thư mục lưu ảnh chụp & báo cáo',
+                                labelText: 'Thư mục lưu ảnh & báo cáo',
                                 prefixIcon:
-                                    Icon(Icons.folder_open_rounded, size: 18),
+                                    Icon(Icons.folder_open_rounded, size: 17),
                                 isDense: true,
                               ),
                             ),
                           ),
-                          if (Platform.isWindows) ...[
-                            const SizedBox(width: 8),
+                          if (Platform.isWindows || Platform.isAndroid) ...[
+                            const SizedBox(width: 6),
                             FilledButton.tonalIcon(
                               onPressed: () async {
-                                final picked =
-                                    await AutoPilotUtils.pickFolderWindows(
-                                  initialDir: _folderController.text.trim(),
-                                );
+                                final picked = Platform.isWindows
+                                    ? await AutoPilotUtils.pickFolderWindows(
+                                        initialDir: _rawSaveFolder,
+                                      )
+                                    : await AutoPilotUtils.pickFolderAndroid();
                                 if (picked != null && mounted) {
                                   setState(() {
-                                    _folderController.text = picked;
+                                    _rawSaveFolder = picked;
+                                    _folderController.text =
+                                        AutoPilotUtils.friendlyFolderDisplay(
+                                            picked);
                                   });
                                 }
                               },
-                              icon: const Icon(Icons.drive_folder_upload_rounded,
+                              style: FilledButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                                minimumSize: const Size(0, 40),
+                              ),
+                              icon: const Icon(
+                                  Icons.drive_folder_upload_rounded,
                                   size: 16),
                               label: const Text('Chọn',
-                                  style: TextStyle(fontSize: 12)),
+                                  style: TextStyle(fontSize: 11.5)),
                             ),
                           ],
                         ],
@@ -892,64 +1014,71 @@ class _AutoRunSetupDialogState extends State<AutoRunSetupDialog> {
               ),
               const SizedBox(height: 12),
               Row(
-                mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Hủy'),
                   ),
                   const SizedBox(width: 8),
-                  FilledButton.icon(
-                    onPressed: (_isLoading || count <= 0)
-                        ? null
-                        : () {
-                            final queue = _buildServerQueue();
-                            if (queue.isEmpty) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                      'Chưa tìm thấy Server dịch vụ Abbott nào!'),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: (_isLoading || count <= 0)
+                          ? null
+                          : () {
+                              final queue = _buildServerQueue();
+                              if (queue.isEmpty) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                        'Chưa tìm thấy Server dịch vụ Abbott nào!'),
+                                  ),
+                                );
+                                return;
+                              }
+                              final finalFolder = _rawSaveFolder.trim().isNotEmpty
+                                  ? _rawSaveFolder.trim()
+                                  : AutoPilotUtils.defaultScreenshotFolder();
+                              Navigator.pop(
+                                context,
+                                AutoRunConfig(
+                                  saveFolder: finalFolder,
+                                  eventLabel: _eventLabelController.text
+                                          .trim()
+                                          .isEmpty
+                                      ? AutoPilotUtils.suggestEventLabel(
+                                          widget.currentUrl)
+                                      : _eventLabelController.text.trim(),
+                                  startFromCurrent: _startFromCurrent,
+                                  autoSwitchServer: _autoSwitchServer,
+                                  autoSubmit: _autoSubmit,
+                                  maxRetriesPerPerson:
+                                      queue.length > 3 ? queue.length : 3,
+                                  serverQueue: queue,
+                                  initialBalance: _balance,
+                                  concurrency: _concurrency >= 999
+                                      ? count
+                                      : _concurrency,
                                 ),
                               );
-                              return;
-                            }
-                            Navigator.pop(
-                              context,
-                              AutoRunConfig(
-                                saveFolder: _folderController.text.trim().isEmpty
-                                    ? AutoPilotUtils.defaultScreenshotFolder()
-                                    : _folderController.text.trim(),
-                                eventLabel: _eventLabelController.text
-                                        .trim()
-                                        .isEmpty
-                                    ? AutoPilotUtils.suggestEventLabel(
-                                        widget.currentUrl)
-                                    : _eventLabelController.text.trim(),
-                                startFromCurrent: _startFromCurrent,
-                                autoSwitchServer: _autoSwitchServer,
-                                autoSubmit: _autoSubmit,
-                                maxRetriesPerPerson:
-                                    queue.length > 3 ? queue.length : 3,
-                                serverQueue: queue,
-                                initialBalance: _balance,
-                                concurrency: _concurrency >= 999
-                                    ? count
-                                    : _concurrency,
-                              ),
-                            );
-                          },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: isEnough
-                          ? const Color(0xFF5EEAD4)
-                          : Colors.amber.shade600,
-                      foregroundColor: const Color(0xFF06211D),
-                    ),
-                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                    label: Text(
-                      isEnough
-                          ? 'Bắt đầu chạy tự động ($count người)'
-                          : 'Vẫn chạy ($count người)',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+                            },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: isEnough
+                            ? const Color(0xFF5EEAD4)
+                            : Colors.amber.shade600,
+                        foregroundColor: const Color(0xFF06211D),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                      ),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                      label: Text(
+                        isEnough
+                            ? 'Bắt đầu ($count người)'
+                            : 'Vẫn chạy ($count người)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
                 ],
@@ -1104,7 +1233,7 @@ class AutoRunReportDialog extends StatelessWidget {
                     Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        'Thư mục lưu ảnh: $saveFolder',
+                        'Thư mục lưu ảnh: ${AutoPilotUtils.friendlyFolderDisplay(saveFolder)}',
                         style: const TextStyle(
                             fontSize: 11, color: Colors.white54),
                         overflow: TextOverflow.ellipsis,

@@ -1826,15 +1826,10 @@ class _MainScreenState extends State<MainScreen> {
     required String personName,
   }) async {
     try {
-      final dir = Directory(saveFolder);
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
       final idxStr = (personIndex + 1).toString().padLeft(2, '0');
       final safeEvent = AutoPilotUtils.sanitizeFileName(eventLabel);
       final safeName = AutoPilotUtils.sanitizeFileName(personName);
       final fileName = '${safeEvent}_${idxStr}_$safeName.png';
-      final fullPath = '${dir.path}${Platform.pathSeparator}$fileName';
 
       final boundary = _webViewRepaintKey.currentContext?.findRenderObject()
           as RenderRepaintBoundary?;
@@ -1849,6 +1844,21 @@ class _MainScreenState extends State<MainScreen> {
       if (byteData == null) return null;
 
       final bytes = byteData.buffer.asUint8List();
+
+      if (Platform.isAndroid && saveFolder.startsWith('content://')) {
+        return await AutoPilotUtils.saveBytesToAndroidTree(
+          treeUri: saveFolder,
+          fileName: fileName,
+          mimeType: 'image/png',
+          bytes: bytes,
+        );
+      }
+
+      final dir = Directory(saveFolder);
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      final fullPath = '${dir.path}${Platform.pathSeparator}$fileName';
       final file = File(fullPath);
       await file.writeAsBytes(bytes, flush: true);
       return fullPath;

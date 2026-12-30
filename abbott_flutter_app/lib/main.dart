@@ -140,6 +140,7 @@ class _MainScreenState extends State<MainScreen> {
   String _otpStatusText = '';
 
   final GlobalKey _webViewRepaintKey = GlobalKey();
+  String _originalEventUrl = '';
   String _screenshotSaveFolder = '';
   bool _isAutoRunning = false;
   bool _isAutoPaused = false;
@@ -329,6 +330,8 @@ class _MainScreenState extends State<MainScreen> {
     final savedViotpServiceId = await AppPreferences.getString('viotp_service_id');
     final savedHupsmsServiceId = await AppPreferences.getString('hupsms_service_id');
     final lastUrl = await AppPreferences.getString('last_url');
+    final savedOriginalUrl =
+        await AppPreferences.getString('original_event_url');
     final peopleData = await AppPreferences.getString('people_data');
     final fillSettings = await AppPreferences.getString('fill_settings');
     final hospitalsData = await AppPreferences.getString('hospital_list');
@@ -354,6 +357,9 @@ class _MainScreenState extends State<MainScreen> {
         _hupsmsServiceId = int.parse(savedHupsmsServiceId);
       }
       _urlController.text = lastUrl ?? '';
+      _originalEventUrl = (savedOriginalUrl != null && savedOriginalUrl.isNotEmpty)
+          ? savedOriginalUrl
+          : (lastUrl ?? '');
 
       if (otpTimeoutStr != null && otpTimeoutStr.isNotEmpty) {
         _otpTimeoutSeconds = int.tryParse(otpTimeoutStr) ?? 60;
@@ -450,6 +456,7 @@ class _MainScreenState extends State<MainScreen> {
           'hupsms_service_id', _hupsmsServiceId.toString());
     }
     await AppPreferences.setString('last_url', _urlController.text);
+    await AppPreferences.setString('original_event_url', _originalEventUrl);
     await AppPreferences.setString('hospital_list', jsonEncode(_hospitals));
     await AppPreferences.setString('default_hospital', _selectedHospital);
     await AppPreferences.setString(
@@ -505,6 +512,11 @@ class _MainScreenState extends State<MainScreen> {
       Uri uri = Uri.parse(url);
       if (!uri.hasScheme) {
         uri = Uri.parse('https://$url');
+      }
+      if (!silent ||
+          _originalEventUrl.isEmpty ||
+          url.contains('checkScanSource')) {
+        _originalEventUrl = uri.toString();
       }
       if (Platform.isWindows) {
         if (_windowsWebviewController != null && _isWindowsWebviewInitialized) {
@@ -565,6 +577,26 @@ class _MainScreenState extends State<MainScreen> {
       if (_webViewController != null) {
         await _webViewController!.reload();
       }
+    }
+  }
+
+  Future<void> _reloadOriginalEventUrl({bool showNotice = false}) async {
+    final target = _originalEventUrl.trim().isNotEmpty
+        ? _originalEventUrl.trim()
+        : _urlController.text.trim();
+    if (target.isEmpty) return;
+    if (mounted) {
+      setState(() {
+        _urlController.text = target;
+      });
+    }
+    await _navigateToBaseUrl(target);
+    if (showNotice && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã mở lại link sự kiện ban đầu!'),
+        ),
+      );
     }
   }
 
@@ -1515,8 +1547,15 @@ class _MainScreenState extends State<MainScreen> {
     if (!silent && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(clicked
-              ? 'Đã kích hoạt hành động gửi form trên web!'
+              ? 'Đã gửi form! Đang chờ báo thành công để mở lại link ban đầu...'
               : 'Chưa tìm thấy nút gửi form trên web!')));
+      if (clicked && !_isAutoRunning) {
+        final ok = await _waitForSubmitSuccess(timeoutMs: 10000);
+        if (ok && mounted && !_isAutoRunning) {
+          await Future.delayed(const Duration(milliseconds: 1000));
+          await _reloadOriginalEventUrl(showNotice: true);
+        }
+      }
     }
     return clicked;
   }
@@ -1587,7 +1626,9 @@ class _MainScreenState extends State<MainScreen> {
         currentServiceId: _activeServiceId,
         totalPeople: _people.length,
         currentPersonIndex: _currentPersonIndex,
-        currentUrl: _urlController.text.trim(),
+        currentUrl: _originalEventUrl.trim().isNotEmpty
+            ? _originalEventUrl.trim()
+            : _urlController.text.trim(),
         initialSaveFolder: _screenshotSaveFolder,
       ),
     );
@@ -1638,9 +1679,9 @@ class _MainScreenState extends State<MainScreen> {
           });
           if (hasPhone || hasSendBtn) return 'PHONE_PAGE';
 
-          if (bodyTxt.includes('thanh cong') || bodyTxt.includes('cam on') ||
-              bodyTxt.includes('hoan tat') || bodyTxt.includes('da dang ky') ||
-              bodyTxt.includes('success')) {
+          if (bodyTxt.includes('chuc mung') || bodyTxt.includes('thanh cong') ||
+              bodyTxt.includes('cam on') || bodyTxt.includes('hoan tat') ||
+              bodyTxt.includes('da dang ky') || bodyTxt.includes('success')) {
             return 'SUCCESS_PAGE';
           }
           return 'UNKNOWN';
@@ -1826,7 +1867,9 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _runAutoPilot(AutoRunConfig config) async {
-    final baseUrl = _urlController.text.trim();
+    final baseUrl = _originalEventUrl.trim().isNotEmpty
+        ? _originalEventUrl.trim()
+        : _urlController.text.trim();
     final provider = _otpProvider;
     final token = _activeToken;
     final startIdx = config.startFromCurrent ? _currentPersonIndex : 0;
@@ -2162,7 +2205,10 @@ class _MainScreenState extends State<MainScreen> {
           });
         }
 
-        // Nghỉ ngắn trước khi reload link cho người tiếp theo
+        // Mở lại link ban đầu sau khi gửi xong để chuẩn bị cho người tiếp theo
+        _setAutoStatus(
+            '[${i + 1}/${_people.length}] Đang mở lại link sự kiện ban đầu...');
+        await _navigateToBaseUrl(baseUrl);
         await Future.delayed(const Duration(milliseconds: 1200));
       }
     } finally {
@@ -2237,7 +2283,9 @@ class _MainScreenState extends State<MainScreen> {
     List<OtpServiceItem> servers,
     List<AutoRunPersonLog> logs,
   ) async {
-    final baseUrl = _urlController.text.trim();
+    final baseUrl = _originalEventUrl.trim().isNotEmpty
+        ? _originalEventUrl.trim()
+        : _urlController.text.trim();
     final provider = _otpProvider;
     final token = _activeToken;
     final workerCount =
@@ -2571,9 +2619,9 @@ class _MainScreenState extends State<MainScreen> {
             return t.includes('gui ma') || t.includes('xac thuc') || t.includes('nhan ma');
           });
           if (hasPhone || hasSendBtn) return 'PHONE_PAGE';
-          if (bodyTxt.includes('thanh cong') || bodyTxt.includes('cam on') ||
-              bodyTxt.includes('hoan tat') || bodyTxt.includes('da dang ky') ||
-              bodyTxt.includes('success')) return 'SUCCESS_PAGE';
+          if (bodyTxt.includes('chuc mung') || bodyTxt.includes('thanh cong') ||
+              bodyTxt.includes('cam on') || bodyTxt.includes('hoan tat') ||
+              bodyTxt.includes('da dang ky') || bodyTxt.includes('success')) return 'SUCCESS_PAGE';
           return 'UNKNOWN';
         })();
       ''');
@@ -3310,6 +3358,13 @@ class _MainScreenState extends State<MainScreen> {
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.refresh_rounded, color: Colors.white70),
             onPressed: _reloadPage,
+          ),
+          IconButton(
+            tooltip: 'Mở lại link sự kiện ban đầu',
+            iconSize: 18,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.home_rounded, color: Color(0xFF5EEAD4)),
+            onPressed: () => _reloadOriginalEventUrl(showNotice: true),
           ),
           const SizedBox(width: 6),
           // Address Input Bar

@@ -942,9 +942,16 @@ class _MainScreenState extends State<MainScreen> {
         }
       });
       Clipboard.setData(ClipboardData(text: _currentPhoneNumber));
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              '[$providerName] Đã thuê số: $_currentPhoneNumber và copy vào bộ nhớ tạm!')));
+      if (_isWebviewAvailable && !_isAutoRunning) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                '[$providerName] Đã thuê số $_currentPhoneNumber — đang tự điền SĐT & gửi mã...')));
+        await _fillPhoneInWeb();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                '[$providerName] Đã thuê số: $_currentPhoneNumber và copy vào bộ nhớ tạm!')));
+      }
     } catch (e) {
       final err = e.toString().replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context)
@@ -1108,12 +1115,49 @@ class _MainScreenState extends State<MainScreen> {
           }
           return norm(txt);
         }
+        function exactLabelOf(el) {
+          let txt = '';
+          if (el.id) {
+            const label = document.querySelector('label[for="' + el.id + '"]');
+            if (label) txt += ' ' + (label.innerText || '');
+          }
+          const field = el.closest('.el-form-item, .form-group, [class*="form-item"], [class*="input-group"]');
+          if (field) {
+            const label = field.querySelector('label, .el-form-item__label');
+            if (label) txt += ' ' + (label.innerText || '');
+          }
+          return norm(txt);
+        }
+        function isOtpInput(el) {
+          if (!el) return false;
+          const lbl = exactLabelOf(el);
+          const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+          const maxLen = el.getAttribute('maxlength') || '';
+          const im = (el.getAttribute('inputmode') || '').toLowerCase();
+          if (ac === 'one-time-code') return true;
+          if (el.closest('.el-input.code, .code')) return true;
+          if (maxLen === '6' && (el.type === 'tel' || im === 'numeric')) return true;
+          if (lbl === 'ma' || lbl.includes('ma otp') || lbl.includes('otp') || lbl.includes('ma xac thuc')) return true;
+          return false;
+        }
+        function isPhoneInput(el) {
+          if (!el || isOtpInput(el)) return false;
+          const lbl = exactLabelOf(el);
+          const minLen = el.getAttribute('minlength') || '';
+          const maxLen = el.getAttribute('maxlength') || '';
+          if (lbl === 'sdt' || lbl.includes('so dien thoai') || lbl.includes('dien thoai') || lbl.includes('phone')) return true;
+          if (minLen === '9' && maxLen === '10') return true;
+          if (el.closest('.el-input.inputCss, .inputCss') && maxLen === '10') return true;
+          return false;
+        }
         function setVal(el, val) {
           if (!el || val == null || val === '') return false;
           const proto = el instanceof HTMLTextAreaElement
             ? window.HTMLTextAreaElement.prototype
             : window.HTMLInputElement.prototype;
-          Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          if (setter) setter.call(el, val); else el.value = val;
+          el.focus();
           el.dispatchEvent(new Event('input', {bubbles: true}));
           el.dispatchEvent(new Event('change', {bubbles: true}));
           el.blur();
@@ -1128,17 +1172,16 @@ class _MainScreenState extends State<MainScreen> {
           if (!el && fallbackSelector) el = document.querySelector(fallbackSelector);
           return setVal(el, val);
         }
-        fillBy(
-          ['sdt', 'so dien thoai', 'dien thoai', 'phone', 'so dt', 'di dong', 'mobile'],
-          data.phone,
-          'input[type="tel"], input[name*="phone" i], input[name*="sdt" i]',
-          ['ma', 'otp', 'code', 'xac thuc']
-        );
-        fillBy(
-          ['ma otp', 'otp', 'verification code', 'ma xac thuc', 'code'],
-          data.otp,
-          'input[name*="otp" i], input[name*="code" i], input[autocomplete="one-time-code"]'
-        );
+        if (data.phone) {
+          let phoneEl = inputs.find(i => i.offsetParent !== null && isPhoneInput(i))
+            || document.querySelector('input[minlength="9"][maxlength="10"], .inputCss input.el-input__inner, input[maxlength="10"]:not([autocomplete="one-time-code"])');
+          setVal(phoneEl, data.phone);
+        }
+        if (data.otp) {
+          let otpEl = document.querySelector('input[autocomplete="one-time-code"], .el-input.code input.el-input__inner, input[maxlength="6"][inputmode="numeric"], input[maxlength="6"][type="tel"]')
+            || inputs.find(i => i.offsetParent !== null && isOtpInput(i));
+          setVal(otpEl, data.otp);
+        }
         fillBy(['ho va ten', 'ho ten', 'name'], data.name);
         fillBy(['benh vien', 'hospital'], data.hospital);
         fillBy(['phong ban', 'khoa', 'department'], data.department);
@@ -1163,13 +1206,19 @@ class _MainScreenState extends State<MainScreen> {
         const norm = (s) => (s || '').toString().toLowerCase()
           .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
           .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+        const btnCode = document.querySelector('button.btn-code');
+        if (btnCode && !btnCode.disabled && btnCode.getAttribute('aria-disabled') !== 'true' && btnCode.offsetParent !== null) {
+          btnCode.click();
+          return true;
+        }
         const buttons = Array.from(document.querySelectorAll('button, a, input[type="button"]'));
         const btn = buttons.find(b => {
+          if (b.disabled || b.getAttribute('aria-disabled') === 'true' || b.offsetParent === null) return false;
           const txt = norm(b.innerText || b.value || '');
           return txt.includes('gui ma') || txt.includes('lay ma') ||
             txt.includes('nhan ma') || txt.includes('send code');
         });
-        if (!btn || btn.disabled) return false;
+        if (!btn) return false;
         btn.click();
         return true;
       })();
@@ -1622,9 +1671,14 @@ class _MainScreenState extends State<MainScreen> {
           const norm = (s) => (s || '').toString().toLowerCase()
             .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
             .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+          const btnCode = document.querySelector('button.btn-code');
+          if (btnCode && !btnCode.disabled && btnCode.getAttribute('aria-disabled') !== 'true' && btnCode.offsetParent !== null) {
+            btnCode.click();
+            return true;
+          }
           const buttons = Array.from(document.querySelectorAll('button, a, div[role="button"], input[type="button"]'));
           const btn = buttons.find(b => {
-            if (b.disabled || b.offsetParent === null) return false;
+            if (b.disabled || b.getAttribute('aria-disabled') === 'true' || b.offsetParent === null) return false;
             const txt = norm(b.innerText || b.value || '');
             return txt.includes('gui ma') || txt.includes('lay ma') ||
               txt.includes('nhan ma') || txt.includes('nhan otp') ||
@@ -1648,9 +1702,14 @@ class _MainScreenState extends State<MainScreen> {
           const norm = (s) => (s || '').toString().toLowerCase()
             .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
             .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+          const blueBtn = document.querySelector('button.blue-btn');
+          if (blueBtn && !blueBtn.disabled && blueBtn.getAttribute('aria-disabled') !== 'true' && blueBtn.offsetParent !== null && norm(blueBtn.innerText || '').includes('xac thuc')) {
+            blueBtn.click();
+            return true;
+          }
           const buttons = Array.from(document.querySelectorAll('button, a, div[role="button"], input[type="button"], input[type="submit"]'));
           const btn = buttons.find(b => {
-            if (b.disabled || b.offsetParent === null) return false;
+            if (b.disabled || b.getAttribute('aria-disabled') === 'true' || b.offsetParent === null) return false;
             const txt = norm(b.innerText || b.value || '');
             return txt === 'xac thuc' || txt.includes('xac thuc') ||
               txt === 'tiep tuc' || txt === 'dang nhap' || txt === 'xac nhan';
@@ -2546,27 +2605,60 @@ class _MainScreenState extends State<MainScreen> {
           .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
           .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
         const inputs = Array.from(document.querySelectorAll('input, textarea'));
-        function labelOf(el) {
-          let txt = (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '');
+        function exactLabelOf(el) {
+          let txt = '';
+          if (el.id) {
+            const label = document.querySelector('label[for="' + el.id + '"]');
+            if (label) txt += ' ' + (label.innerText || '');
+          }
           const field = el.closest('.el-form-item, .form-group, [class*="form-item"]');
-          if (field) txt += ' ' + (field.innerText || '');
+          if (field) {
+            const label = field.querySelector('label, .el-form-item__label');
+            if (label) txt += ' ' + (label.innerText || '');
+          }
           return norm(txt);
+        }
+        function isOtpInput(el) {
+          if (!el) return false;
+          const lbl = exactLabelOf(el);
+          const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+          const maxLen = el.getAttribute('maxlength') || '';
+          const im = (el.getAttribute('inputmode') || '').toLowerCase();
+          if (ac === 'one-time-code') return true;
+          if (el.closest('.el-input.code, .code')) return true;
+          if (maxLen === '6' && (el.type === 'tel' || im === 'numeric')) return true;
+          if (lbl === 'ma' || lbl.includes('ma otp') || lbl.includes('otp') || lbl.includes('ma xac thuc')) return true;
+          return false;
+        }
+        function isPhoneInput(el) {
+          if (!el || isOtpInput(el)) return false;
+          const lbl = exactLabelOf(el);
+          const minLen = el.getAttribute('minlength') || '';
+          const maxLen = el.getAttribute('maxlength') || '';
+          if (lbl === 'sdt' || lbl.includes('so dien thoai') || lbl.includes('dien thoai') || lbl.includes('phone')) return true;
+          if (minLen === '9' && maxLen === '10') return true;
+          if (el.closest('.el-input.inputCss, .inputCss') && maxLen === '10') return true;
+          return false;
         }
         function setVal(el, val) {
           if (!el || val == null || val === '') return false;
           const proto = el instanceof HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-          Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          if (setter) setter.call(el, val); else el.value = val;
+          el.focus();
           el.dispatchEvent(new Event('input', {bubbles: true}));
           el.dispatchEvent(new Event('change', {bubbles: true}));
           el.blur();
           return true;
         }
         if (data.phone) {
-          const el = inputs.find(i => ['sdt','so dien thoai','dien thoai','phone'].some(k => labelOf(i).includes(k)) && !['ma','otp','code'].some(k => labelOf(i).includes(k))) || document.querySelector('input[type="tel"]');
+          const el = inputs.find(i => i.offsetParent !== null && isPhoneInput(i))
+            || document.querySelector('input[minlength="9"][maxlength="10"], .inputCss input.el-input__inner, input[maxlength="10"]:not([autocomplete="one-time-code"])');
           setVal(el, data.phone);
         }
         if (data.otp) {
-          const el = inputs.find(i => ['ma otp','otp','code','ma xac thuc'].some(k => labelOf(i).includes(k))) || document.querySelector('input[autocomplete="one-time-code"]');
+          const el = document.querySelector('input[autocomplete="one-time-code"], .el-input.code input.el-input__inner, input[maxlength="6"][inputmode="numeric"], input[maxlength="6"][type="tel"]')
+            || inputs.find(i => i.offsetParent !== null && isOtpInput(i));
           setVal(el, data.otp);
         }
       })();
@@ -2580,8 +2672,13 @@ class _MainScreenState extends State<MainScreen> {
           const norm = (s) => (s || '').toString().toLowerCase()
             .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
             .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+          const btnCode = document.querySelector('button.btn-code');
+          if (btnCode && !btnCode.disabled && btnCode.getAttribute('aria-disabled') !== 'true' && btnCode.offsetParent !== null) {
+            btnCode.click();
+            return true;
+          }
           const btn = Array.from(document.querySelectorAll('button, a, div[role="button"], input[type="button"]'))
-            .find(b => !b.disabled && b.offsetParent !== null && ['gui ma','lay ma','nhan ma','nhan otp'].some(k => norm(b.innerText || b.value || '').includes(k)));
+            .find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.offsetParent !== null && ['gui ma','lay ma','nhan ma','nhan otp'].some(k => norm(b.innerText || b.value || '').includes(k)));
           if (!btn) return false;
           btn.click();
           return true;
@@ -2600,8 +2697,13 @@ class _MainScreenState extends State<MainScreen> {
           const norm = (s) => (s || '').toString().toLowerCase()
             .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
             .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+          const blueBtn = document.querySelector('button.blue-btn');
+          if (blueBtn && !blueBtn.disabled && blueBtn.getAttribute('aria-disabled') !== 'true' && blueBtn.offsetParent !== null && norm(blueBtn.innerText || '').includes('xac thuc')) {
+            blueBtn.click();
+            return true;
+          }
           const btn = Array.from(document.querySelectorAll('button, a, div[role="button"], input[type="button"], input[type="submit"]'))
-            .find(b => !b.disabled && b.offsetParent !== null && ['xac thuc','tiep tuc','dang nhap','xac nhan'].some(k => norm(b.innerText || b.value || '').includes(k)));
+            .find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.offsetParent !== null && ['xac thuc','tiep tuc','dang nhap','xac nhan'].some(k => norm(b.innerText || b.value || '').includes(k)));
           if (!btn) return false;
           btn.click();
           return true;

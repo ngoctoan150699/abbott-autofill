@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform, Process;
+import 'dart:io' show Directory, File, Platform, Process;
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_windows/webview_windows.dart' as win_web;
 
 import 'app_preferences.dart';
+import 'auto_pilot.dart';
 import 'otp_service.dart';
 
 void main() async {
@@ -120,6 +123,17 @@ class _MainScreenState extends State<MainScreen> {
   String _currentRequestId = '';
   String _currentOtp = '';
   String _otpStatusText = '';
+
+  final GlobalKey _webViewRepaintKey = GlobalKey();
+  String _screenshotSaveFolder = '';
+  bool _isAutoRunning = false;
+  bool _isAutoPaused = false;
+  bool _autoStopRequested = false;
+  String _autoStatusText = '';
+  int _autoDoneCount = 0;
+  int _autoTotalCount = 0;
+  int _autoTotalSpent = 0;
+  String _autoActiveServerLabel = '';
 
   List<String> _hospitals = List.from(kDefaultHospitals);
   String _selectedHospital = kDefaultHospitals.first;
@@ -304,6 +318,8 @@ class _MainScreenState extends State<MainScreen> {
     final hospitalsData = await AppPreferences.getString('hospital_list');
     final defaultHospital = await AppPreferences.getString('default_hospital');
     final otpTimeoutStr = await AppPreferences.getString('otp_timeout_seconds');
+    final savedScreenshotFolder =
+        await AppPreferences.getString('screenshot_save_folder');
 
     setState(() {
       _otpProvider = OtpProviderType.fromString(selectedProvider);
@@ -325,6 +341,11 @@ class _MainScreenState extends State<MainScreen> {
 
       if (otpTimeoutStr != null && otpTimeoutStr.isNotEmpty) {
         _otpTimeoutSeconds = int.tryParse(otpTimeoutStr) ?? 60;
+      }
+      if (savedScreenshotFolder != null && savedScreenshotFolder.isNotEmpty) {
+        _screenshotSaveFolder = savedScreenshotFolder;
+      } else {
+        _screenshotSaveFolder = AutoPilotUtils.defaultScreenshotFolder();
       }
 
       if (hospitalsData != null && hospitalsData.isNotEmpty) {
@@ -417,6 +438,8 @@ class _MainScreenState extends State<MainScreen> {
     await AppPreferences.setString('default_hospital', _selectedHospital);
     await AppPreferences.setString(
         'otp_timeout_seconds', _otpTimeoutSeconds.toString());
+    await AppPreferences.setString(
+        'screenshot_save_folder', _screenshotSaveFolder);
     final peopleJson = jsonEncode(_people);
     await AppPreferences.setString('people_data', peopleJson);
     await AppPreferences.setString(
@@ -1152,7 +1175,7 @@ class _MainScreenState extends State<MainScreen> {
     await _fillWebFields({'otp': _currentOtp});
   }
 
-  Future<void> _fillCurrentPersonInWeb() async {
+  Future<void> _fillCurrentPersonInWeb({bool silent = false}) async {
     if (_people.isEmpty) return;
     final p = _people[_currentPersonIndex];
     final hospitalToFill =
@@ -1174,13 +1197,17 @@ class _MainScreenState extends State<MainScreen> {
     });
 
     if (!_isWebviewAvailable) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('WebView chưa sẵn sàng!')),
-      );
+      if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('WebView chưa sẵn sàng!')),
+        );
+      }
       return;
     }
     await _runScriptInWeb('''
+      window.__abbottFillState = { done: false, ok: false, error: '' };
       (async function() {
+        try {
         const settings = $payload;
         const data = settings.person;
         const enabled = settings.enabled;
@@ -1362,34 +1389,43 @@ class _MainScreenState extends State<MainScreen> {
              await delay(stepDelay('agreement'));
           }
         }
-
+        window.__abbottFillState = { done: true, ok: true, error: '' };
+        } catch (err) {
+          window.__abbottFillState = { done: true, ok: false, error: String(err) };
+        }
       })();
     ''');
 
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content:
-            Text('Đang điền thông tin tuần tự. Vui lòng đợi và kiểm tra...')));
+    if (!silent && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content:
+              Text('Đang điền thông tin tuần tự. Vui lòng đợi và kiểm tra...')));
+    }
   }
 
-  Future<void> _submitFormInWeb() async {
+  Future<bool> _submitFormInWeb({bool silent = false}) async {
     if (!_isWebviewAvailable) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('WebView chưa sẵn sàng!')),
-      );
-      return;
+      if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('WebView chưa sẵn sàng!')),
+        );
+      }
+      return false;
     }
-    await _runScriptInWeb('''
+    final res = await _runScriptReturningResult('''
       (function() {
         const norm = (s) => (s || '').toString().toLowerCase()
           .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
           .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
         const buttons = Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], a'));
         
-        const submitKeywords = ['gui', 'xac nhan', 'submit', 'dang ky', 'gui dang ky', 'hoan tat', 'gui ma'];
+        const submitKeywords = ['gui', 'xac nhan', 'submit', 'dang ky', 'gui dang ky', 'hoan tat'];
         
         let foundBtn = null;
         for (const btn of buttons) {
+          if (btn.disabled || btn.offsetParent === null) continue;
           const txt = norm(btn.innerText || btn.value || '');
+          if (txt.includes('gui ma')) continue;
           if (submitKeywords.some(k => txt === k || (txt.length < 25 && txt.includes(k)))) {
             foundBtn = btn;
             break;
@@ -1399,17 +1435,25 @@ class _MainScreenState extends State<MainScreen> {
         if (foundBtn) {
           foundBtn.focus();
           foundBtn.click();
-          return;
+          return true;
         }
 
         const form = document.querySelector('form');
         if (form) {
           form.submit();
+          return true;
         }
+        return false;
       })();
     ''');
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Đã kích hoạt hành động gửi form trên web!')));
+    final clicked = res == true || res == 'true' || res == 1;
+    if (!silent && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(clicked
+              ? 'Đã kích hoạt hành động gửi form trên web!'
+              : 'Chưa tìm thấy nút gửi form trên web!')));
+    }
+    return clicked;
   }
 
   void _copy(String text, String label) {
@@ -1432,6 +1476,823 @@ class _MainScreenState extends State<MainScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Đã gán "$target" cho tất cả ${_people.length} người!'),
+      ),
+    );
+  }
+
+  // ==================== AUTO-PILOT ENGINE ====================
+
+  Future<void> _openAutoRunDialog() async {
+    if (_isAutoRunning) return;
+    if (_people.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Vui lòng nhập danh sách người tham gia trước!')),
+      );
+      return;
+    }
+    if (_urlController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Vui lòng dán đường link sự kiện Abbott trước!')),
+      );
+      return;
+    }
+    if (_activeToken.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(
+                'Vui lòng nhập Token/API key của $_activeProviderName trong Cài đặt!')),
+      );
+      return;
+    }
+    if (!_isWebviewAvailable) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('WebView chưa sẵn sàng!')),
+      );
+      return;
+    }
+
+    final config = await showDialog<AutoRunConfig>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AutoRunSetupDialog(
+        provider: _otpProvider,
+        token: _activeToken,
+        currentServiceId: _activeServiceId,
+        totalPeople: _people.length,
+        currentPersonIndex: _currentPersonIndex,
+        currentUrl: _urlController.text.trim(),
+        initialSaveFolder: _screenshotSaveFolder,
+      ),
+    );
+
+    if (config != null && mounted) {
+      _screenshotSaveFolder = config.saveFolder;
+      await _savePreferences();
+      _runAutoPilot(config);
+    }
+  }
+
+  Future<void> _waitIfAutoPaused() async {
+    while (_isAutoPaused && !_autoStopRequested && mounted) {
+      await Future.delayed(const Duration(milliseconds: 250));
+    }
+  }
+
+  void _setAutoStatus(String text) {
+    if (!mounted) return;
+    setState(() {
+      _autoStatusText = text;
+    });
+  }
+
+  Future<String> _detectWebPageType() async {
+    try {
+      final raw = await _runScriptReturningResult('''
+        (function() {
+          const norm = (s) => (s || '').toString().toLowerCase()
+            .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+            .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+          const bodyTxt = norm(document.body ? document.body.innerText : '');
+          const selects = document.querySelectorAll('.el-select input, input[role="combobox"]');
+          const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(i => i.offsetParent !== null);
+          const hasFormKeywords = (bodyTxt.includes('vai tro') && bodyTxt.includes('benh vien')) ||
+            (bodyTxt.includes('phong ban') && bodyTxt.includes('chuc danh')) ||
+            selects.length >= 2;
+          if (hasFormKeywords) return 'FORM_PAGE';
+
+          const hasPhone = inputs.some(i => {
+            const p = norm((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.closest('.el-form-item')?.innerText || ''));
+            return i.type === 'tel' || p.includes('sdt') || p.includes('dien thoai') || p.includes('phone');
+          });
+          const hasSendBtn = Array.from(document.querySelectorAll('button, a')).some(b => {
+            if (b.offsetParent === null) return false;
+            const t = norm(b.innerText || '');
+            return t.includes('gui ma') || t.includes('xac thuc') || t.includes('nhan ma');
+          });
+          if (hasPhone || hasSendBtn) return 'PHONE_PAGE';
+
+          if (bodyTxt.includes('thanh cong') || bodyTxt.includes('cam on') ||
+              bodyTxt.includes('hoan tat') || bodyTxt.includes('da dang ky') ||
+              bodyTxt.includes('success')) {
+            return 'SUCCESS_PAGE';
+          }
+          return 'UNKNOWN';
+        })();
+      ''');
+      final str = (raw ?? 'UNKNOWN').toString().replaceAll('"', '').trim();
+      return str;
+    } catch (_) {
+      return 'UNKNOWN';
+    }
+  }
+
+  Future<String> _waitForPageType(List<String> expected,
+      {int timeoutMs = 15000}) async {
+    final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
+    while (DateTime.now().isBefore(deadline) && !_autoStopRequested && mounted) {
+      final type = await _detectWebPageType();
+      if (expected.contains(type)) return type;
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+    return 'TIMEOUT';
+  }
+
+  Future<bool> _autoClickSendCodeButton() async {
+    try {
+      final clicked = await _runScriptReturningResult('''
+        (function() {
+          const norm = (s) => (s || '').toString().toLowerCase()
+            .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+            .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+          const buttons = Array.from(document.querySelectorAll('button, a, div[role="button"], input[type="button"]'));
+          const btn = buttons.find(b => {
+            if (b.disabled || b.offsetParent === null) return false;
+            const txt = norm(b.innerText || b.value || '');
+            return txt.includes('gui ma') || txt.includes('lay ma') ||
+              txt.includes('nhan ma') || txt.includes('nhan otp') ||
+              txt.includes('send code');
+          });
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })();
+      ''');
+      return clicked == true || clicked == 'true' || clicked == 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _autoClickVerifyButton() async {
+    try {
+      final clicked = await _runScriptReturningResult('''
+        (function() {
+          const norm = (s) => (s || '').toString().toLowerCase()
+            .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+            .replace(/đ/g, 'd').replace(/\\s+/g, ' ').trim();
+          const buttons = Array.from(document.querySelectorAll('button, a, div[role="button"], input[type="button"], input[type="submit"]'));
+          const btn = buttons.find(b => {
+            if (b.disabled || b.offsetParent === null) return false;
+            const txt = norm(b.innerText || b.value || '');
+            return txt === 'xac thuc' || txt.includes('xac thuc') ||
+              txt === 'tiep tuc' || txt === 'dang nhap' || txt === 'xac nhan';
+          });
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })();
+      ''');
+      return clicked == true || clicked == 'true' || clicked == 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _waitForFillCompletion({int timeoutMs = 25000}) async {
+    final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
+    while (DateTime.now().isBefore(deadline) && !_autoStopRequested && mounted) {
+      try {
+        final raw = await _runScriptReturningResult(
+            'JSON.stringify(window.__abbottFillState || {done: false})');
+        if (raw != null) {
+          var s = raw.toString().trim();
+          if (s.startsWith('"') && s.endsWith('"')) {
+            s = jsonDecode(s).toString();
+          }
+          final map = jsonDecode(s);
+          if (map is Map && map['done'] == true) {
+            return map['ok'] == true;
+          }
+        }
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 300));
+    }
+    return false;
+  }
+
+  Future<bool> _waitForSubmitSuccess({int timeoutMs = 12000}) async {
+    final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
+    while (DateTime.now().isBefore(deadline) && !_autoStopRequested && mounted) {
+      final type = await _detectWebPageType();
+      if (type == 'SUCCESS_PAGE' || type == 'PHONE_PAGE') {
+        return true;
+      }
+      // Kiểm tra thêm alert / toast thông báo thành công của Element UI
+      try {
+        final hasToast = await _runScriptReturningResult('''
+          (function() {
+            const norm = (s) => (s || '').toString().toLowerCase()
+              .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+              .replace(/đ/g, 'd').trim();
+            const msgs = Array.from(document.querySelectorAll('.el-message, .el-message-box, .van-toast, .toast, [role="alert"]'));
+            return msgs.some(m => {
+              const t = norm(m.innerText || '');
+              return t.includes('thanh cong') || t.includes('cam on') || t.includes('hoan tat') || t.includes('success');
+            });
+          })();
+        ''');
+        if (hasToast == true || hasToast == 'true' || hasToast == 1) {
+          return true;
+        }
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+    return false;
+  }
+
+  Future<String?> _captureWebViewScreenshot({
+    required String saveFolder,
+    required String eventLabel,
+    required int personIndex,
+    required String personName,
+  }) async {
+    try {
+      final dir = Directory(saveFolder);
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      final idxStr = (personIndex + 1).toString().padLeft(2, '0');
+      final safeEvent = AutoPilotUtils.sanitizeFileName(eventLabel);
+      final safeName = AutoPilotUtils.sanitizeFileName(personName);
+      final fileName = '${safeEvent}_${idxStr}_$safeName.png';
+      final fullPath = '${dir.path}${Platform.pathSeparator}$fileName';
+
+      final boundary = _webViewRepaintKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) return null;
+
+      final image = await boundary.toImage(pixelRatio: 1.5);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (byteData == null) return null;
+
+      final bytes = byteData.buffer.asUint8List();
+      final file = File(fullPath);
+      await file.writeAsBytes(bytes, flush: true);
+      return fullPath;
+    } catch (e) {
+      debugPrint('Error capturing screenshot: $e');
+      return null;
+    }
+  }
+
+  Future<void> _navigateToBaseUrl(String baseUrl) async {
+    Uri uri = Uri.parse(baseUrl);
+    if (!uri.hasScheme) {
+      uri = Uri.parse('https://$baseUrl');
+    }
+    if (Platform.isWindows) {
+      await _windowsWebviewController?.loadUrl(uri.toString());
+    } else {
+      await _webViewController?.loadRequest(uri);
+    }
+  }
+
+  Future<void> _runAutoPilot(AutoRunConfig config) async {
+    final baseUrl = _urlController.text.trim();
+    final provider = _otpProvider;
+    final token = _activeToken;
+    final startIdx = config.startFromCurrent ? _currentPersonIndex : 0;
+    final totalToRun = _people.length - startIdx;
+    final servers = List<OtpServiceItem>.from(config.serverQueue);
+    int serverCursor = 0;
+
+    _cancelOtpTimer();
+
+    setState(() {
+      _isAutoRunning = true;
+      _isAutoPaused = false;
+      _autoStopRequested = false;
+      _autoDoneCount = 0;
+      _autoTotalCount = totalToRun;
+      _autoTotalSpent = 0;
+      _autoActiveServerLabel = servers.isNotEmpty
+          ? '${servers.first.displayName} (${AutoPilotUtils.formatCurrency(servers.first.price)}đ)'
+          : '';
+      _autoStatusText = 'Khởi động chế độ tự động...';
+    });
+
+    final logs = <AutoRunPersonLog>[];
+
+    try {
+      for (int i = startIdx; i < _people.length; i++) {
+        if (_autoStopRequested || !mounted) break;
+        await _waitIfAutoPaused();
+        if (_autoStopRequested || !mounted) break;
+
+        final person = _people[i];
+        final personName = person['name'] ?? 'Người #${i + 1}';
+
+        setState(() {
+          _currentPersonIndex = i;
+          _currentPhoneNumber = '';
+          _currentRequestId = '';
+          _currentOtp = '';
+          _otpStatusText = '';
+        });
+
+        String rentedPhone = '';
+        String receivedOtp = '';
+        OtpServiceItem usedServer = servers[serverCursor % servers.length];
+        int personCost = 0;
+        bool otpVerified = false;
+        String failReason = '';
+
+        // Vòng lặp thử thuê số & lấy OTP (tự đổi sang server rẻ tiếp theo nếu lỗi/quá hạn)
+        final maxAttempts = config.autoSwitchServer
+            ? (servers.length > 3 ? servers.length : 3)
+            : 2;
+
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+          if (_autoStopRequested || !mounted) break;
+          await _waitIfAutoPaused();
+          if (_autoStopRequested || !mounted) break;
+
+          usedServer = servers[serverCursor % servers.length];
+          setState(() {
+            _activeServiceId = usedServer.id;
+            _autoActiveServerLabel =
+                '${usedServer.displayName} (${AutoPilotUtils.formatCurrency(usedServer.price)}đ)';
+          });
+
+          // Bước 1: Tải trang sự kiện gốc
+          _setAutoStatus(
+              '[${i + 1}/${_people.length}] $personName: Đang mở link sự kiện...');
+          await _navigateToBaseUrl(baseUrl);
+          await Future.delayed(const Duration(milliseconds: 1200));
+          final pageType = await _waitForPageType(
+            ['PHONE_PAGE', 'FORM_PAGE'],
+            timeoutMs: 15000,
+          );
+          if (_autoStopRequested || !mounted) break;
+
+          if (pageType == 'FORM_PAGE') {
+            otpVerified = true;
+            break;
+          }
+          if (pageType != 'PHONE_PAGE') {
+            failReason = 'Không tải được trang nhập SĐT';
+            continue;
+          }
+
+          // Bước 2: Thuê số điện thoại
+          _setAutoStatus(
+              '[${i + 1}/${_people.length}] $personName: Thuê số (${usedServer.displayName})...');
+          OtpRentalResult rental;
+          try {
+            rental = await OtpService.rentPhone(
+              provider: provider,
+              token: token,
+              serviceId: usedServer.id,
+            );
+          } catch (e) {
+            final err = e.toString().replaceFirst('Exception: ', '');
+            failReason = 'Lỗi thuê số (${usedServer.displayName}): $err';
+            if (config.autoSwitchServer && servers.length > 1) {
+              serverCursor = (serverCursor + 1) % servers.length;
+              _setAutoStatus(
+                  '[${i + 1}/${_people.length}] $failReason -> Chuyển sang ${servers[serverCursor].displayName}...');
+              await Future.delayed(const Duration(milliseconds: 800));
+              continue;
+            }
+            break;
+          }
+
+          rentedPhone = rental.phone;
+          final orderId = rental.orderId;
+          final rentalPrice = (rental.price != null && rental.price! > 0)
+              ? rental.price!
+              : usedServer.price;
+
+          if (mounted) {
+            setState(() {
+              _currentPhoneNumber = rentedPhone;
+              _currentRequestId = orderId;
+              if (rental.balance != null) {
+                final formatted = '${_formatCurrency(rental.balance!)} đ';
+                if (provider == OtpProviderType.hupsms) {
+                  _hupsmsBalance = formatted;
+                } else {
+                  _viotpBalance = formatted;
+                }
+              }
+            });
+          }
+
+          // Bước 3: Điền SĐT và bấm Gửi mã
+          _setAutoStatus(
+              '[${i + 1}/${_people.length}] $personName: Điền SĐT $rentedPhone & bấm Gửi mã...');
+          await _fillWebFields({'phone': rentedPhone});
+          await Future.delayed(const Duration(milliseconds: 600));
+          final sent = await _autoClickSendCodeButton();
+          if (!sent) {
+            await OtpService.cancelRental(
+                provider: provider, token: token, orderId: orderId);
+            failReason = 'Không tìm thấy nút Gửi mã trên web';
+            continue;
+          }
+
+          // Bước 4: Đợi & Polling OTP theo _otpTimeoutSeconds
+          final expireAt =
+              DateTime.now().add(Duration(seconds: _otpTimeoutSeconds));
+          String? gotOtp;
+          bool orderExpired = false;
+
+          while (DateTime.now().isBefore(expireAt) &&
+              !_autoStopRequested &&
+              mounted) {
+            final rem = expireAt.difference(DateTime.now()).inSeconds;
+            _setAutoStatus(
+                '[${i + 1}/${_people.length}] $personName: Chờ OTP ($rentedPhone) còn ${rem}s [${usedServer.displayName}]');
+
+            try {
+              final check = await OtpService.checkOtp(
+                provider: provider,
+                token: token,
+                orderId: orderId,
+              );
+              if (check.status == OtpCheckStatus.success &&
+                  check.otp != null &&
+                  check.otp!.isNotEmpty) {
+                gotOtp = check.otp!;
+                break;
+              } else if (check.status == OtpCheckStatus.expired ||
+                  check.status == OtpCheckStatus.cancelled) {
+                orderExpired = true;
+                break;
+              }
+            } catch (_) {}
+
+            await Future.delayed(const Duration(milliseconds: 2500));
+          }
+
+          if (_autoStopRequested || !mounted) {
+            if (gotOtp == null) {
+              await OtpService.cancelRental(
+                  provider: provider, token: token, orderId: orderId);
+            }
+            break;
+          }
+
+          if (gotOtp == null || gotOtp.isEmpty) {
+            // Hết hạn OTP -> Hủy đơn hoàn tiền & chuyển sang server rẻ tiếp theo!
+            await OtpService.cancelRental(
+                provider: provider, token: token, orderId: orderId);
+            failReason = orderExpired
+                ? 'Đơn OTP hết hạn (${usedServer.displayName})'
+                : 'Quá ${_otpTimeoutSeconds}s không có OTP (${usedServer.displayName})';
+            if (config.autoSwitchServer && servers.length > 1) {
+              serverCursor = (serverCursor + 1) % servers.length;
+              _setAutoStatus(
+                  '[${i + 1}/${_people.length}] Quá hạn OTP -> Hủy hoàn tiền & đổi sang ${servers[serverCursor].displayName}...');
+              await Future.delayed(const Duration(milliseconds: 900));
+            }
+            continue;
+          }
+
+          // Nhận được OTP thành công!
+          receivedOtp = gotOtp;
+          personCost = rentalPrice;
+          if (mounted) {
+            setState(() {
+              _currentOtp = receivedOtp;
+              _autoTotalSpent += personCost;
+            });
+          }
+
+          // Bước 5: Điền OTP & bấm Xác thực
+          _setAutoStatus(
+              '[${i + 1}/${_people.length}] $personName: Điền OTP $receivedOtp & bấm Xác thực...');
+          await _fillWebFields({'otp': receivedOtp});
+          await Future.delayed(const Duration(milliseconds: 600));
+          await _autoClickVerifyButton();
+
+          final nextPage =
+              await _waitForPageType(['FORM_PAGE'], timeoutMs: 15000);
+          if (nextPage == 'FORM_PAGE') {
+            otpVerified = true;
+            break;
+          } else {
+            failReason = 'Đã bấm Xác thực OTP ($receivedOtp) nhưng không vào được trang Form';
+            break;
+          }
+        }
+
+        if (_autoStopRequested || !mounted) break;
+
+        if (!otpVerified) {
+          logs.add(AutoRunPersonLog(
+            index: i,
+            name: personName,
+            phone: rentedPhone,
+            otp: receivedOtp,
+            serverName: usedServer.displayName,
+            serverId: usedServer.id,
+            cost: personCost,
+            status: AutoPersonStatus.failed,
+            message: failReason.isEmpty ? 'Không xác thực được OTP' : failReason,
+            timestamp: DateTime.now(),
+          ));
+          setState(() {
+            _autoDoneCount++;
+          });
+          continue;
+        }
+
+        // Bước 6: Điền thông tin người tham dự & chờ JS điền xong
+        _setAutoStatus(
+            '[${i + 1}/${_people.length}] $personName: Đang điền thông tin cá nhân...');
+        await Future.delayed(const Duration(milliseconds: 600));
+        await _fillCurrentPersonInWeb(silent: true);
+        await _waitForFillCompletion(timeoutMs: 25000);
+        await Future.delayed(const Duration(milliseconds: 800));
+
+        if (_autoStopRequested || !mounted) break;
+
+        // Bước 7: Chụp ảnh màn hình lưu vào thư mục với tên có ngày giờ sự kiện + tên người
+        _setAutoStatus(
+            '[${i + 1}/${_people.length}] $personName: Đang chụp ảnh lưu vào thư mục...');
+        final screenshotPath = await _captureWebViewScreenshot(
+          saveFolder: config.saveFolder,
+          eventLabel: config.eventLabel,
+          personIndex: i,
+          personName: personName,
+        );
+
+        if (!config.autoSubmit) {
+          // Chế độ không tự gửi: tạm dừng để người dùng kiểm tra
+          setState(() {
+            _isAutoPaused = true;
+            _autoStatusText =
+                '[${i + 1}/${_people.length}] Đã điền & chụp ảnh. Bấm Tiếp tục sau khi gửi tay!';
+          });
+          await _waitIfAutoPaused();
+          if (_autoStopRequested || !mounted) break;
+          logs.add(AutoRunPersonLog(
+            index: i,
+            name: personName,
+            phone: rentedPhone,
+            otp: receivedOtp,
+            serverName: usedServer.displayName,
+            serverId: usedServer.id,
+            cost: personCost,
+            status: AutoPersonStatus.success,
+            message: screenshotPath != null
+                ? 'Đã điền & lưu ảnh (Gửi thủ công)'
+                : 'Đã điền (Lỗi lưu ảnh)',
+            screenshotPath: screenshotPath,
+            timestamp: DateTime.now(),
+          ));
+        } else {
+          // Bước 8: Bấm Gửi form & chờ xác nhận thành công
+          _setAutoStatus(
+              '[${i + 1}/${_people.length}] $personName: Đang bấm Gửi form...');
+          final submitted = await _submitFormInWeb(silent: true);
+          bool confirmed = false;
+          if (submitted) {
+            confirmed = await _waitForSubmitSuccess(timeoutMs: 12000);
+          }
+          logs.add(AutoRunPersonLog(
+            index: i,
+            name: personName,
+            phone: rentedPhone,
+            otp: receivedOtp,
+            serverName: usedServer.displayName,
+            serverId: usedServer.id,
+            cost: personCost,
+            status: submitted
+                ? AutoPersonStatus.success
+                : AutoPersonStatus.failed,
+            message: !submitted
+                ? 'Không tìm thấy nút Gửi trên web'
+                : (confirmed
+                    ? 'Gửi thành công${screenshotPath != null ? " • Đã lưu ảnh" : ""}'
+                    : 'Đã bấm Gửi (chưa thấy thông báo xác nhận)${screenshotPath != null ? " • Đã lưu ảnh" : ""}'),
+            screenshotPath: screenshotPath,
+            timestamp: DateTime.now(),
+          ));
+        }
+
+        if (mounted) {
+          setState(() {
+            _autoDoneCount++;
+          });
+        }
+
+        // Nghỉ ngắn trước khi reload link cho người tiếp theo
+        await Future.delayed(const Duration(milliseconds: 1200));
+      }
+    } finally {
+      // Kiểm tra số dư cuối cùng & xuất báo cáo
+      int? finalBal;
+      try {
+        finalBal = await OtpService.fetchBalance(
+          provider: provider,
+          token: token,
+        );
+        if (mounted) {
+          final formatted = '${_formatCurrency(finalBal)} đ';
+          setState(() {
+            if (provider == OtpProviderType.hupsms) {
+              _hupsmsBalance = formatted;
+            } else {
+              _viotpBalance = formatted;
+            }
+          });
+        }
+      } catch (_) {}
+
+      final csvPath = await AutoPilotUtils.exportReportCsv(
+        saveFolder: config.saveFolder,
+        eventLabel: config.eventLabel,
+        logs: logs,
+        initialBalance: config.initialBalance,
+        finalBalance: finalBal,
+        totalEstimatedSpent: _autoTotalSpent,
+      );
+
+      final stoppedEarly = _autoStopRequested;
+
+      if (mounted) {
+        setState(() {
+          _isAutoRunning = false;
+          _isAutoPaused = false;
+          _autoStopRequested = false;
+          _autoStatusText = '';
+        });
+
+        await showDialog(
+          context: context,
+          builder: (ctx) => AutoRunReportDialog(
+            logs: logs,
+            initialBalance: config.initialBalance,
+            finalBalance: finalBal,
+            totalRecordedSpent: _autoTotalSpent,
+            saveFolder: config.saveFolder,
+            csvReportPath: csvPath,
+            wasStoppedEarly: stoppedEarly,
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _buildAutoPilotCard({required bool isDesktop}) {
+    if (_isAutoRunning) {
+      final progress =
+          _autoTotalCount > 0 ? (_autoDoneCount / _autoTotalCount) : 0.0;
+      return Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              const Color(0xFF0EA5E9).withValues(alpha: 0.22),
+              const Color(0xFF5EEAD4).withValues(alpha: 0.14),
+            ],
+          ),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: const Color(0xFF5EEAD4).withValues(alpha: 0.55)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Color(0xFF5EEAD4)),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _isAutoPaused
+                        ? 'AUTO-PILOT ĐANG TẠM DỪNG ($_autoDoneCount/$_autoTotalCount)'
+                        : 'ĐANG CHẠY TỰ ĐỘNG ($_autoDoneCount/$_autoTotalCount)',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                      color: Color(0xFF5EEAD4),
+                    ),
+                  ),
+                ),
+                Text(
+                  'Đã chi: ${AutoPilotUtils.formatCurrency(_autoTotalSpent)}đ',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFFDE047),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 4,
+                color: const Color(0xFF5EEAD4),
+                backgroundColor: Colors.white12,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _autoStatusText,
+              style: const TextStyle(fontSize: 11, color: Colors.white),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            if (_autoActiveServerLabel.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                'Server: $_autoActiveServerLabel',
+                style: const TextStyle(fontSize: 10, color: Colors.white60),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 30,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () {
+                        setState(() => _isAutoPaused = !_isAutoPaused);
+                      },
+                      style: FilledButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: Icon(
+                        _isAutoPaused
+                            ? Icons.play_arrow_rounded
+                            : Icons.pause_rounded,
+                        size: 15,
+                      ),
+                      label: Text(
+                        _isAutoPaused ? 'Tiếp tục' : 'Tạm dừng',
+                        style: const TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 30,
+                    child: FilledButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _autoStopRequested = true;
+                          _isAutoPaused = false;
+                          _autoStatusText = 'Đang dừng và lập báo cáo...';
+                        });
+                      },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.redAccent.shade700,
+                        foregroundColor: Colors.white,
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: const Icon(Icons.stop_rounded, size: 15),
+                      label: const Text(
+                        'Dừng & Báo cáo',
+                        style: TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: isDesktop ? 38 : 34,
+      child: FilledButton.icon(
+        onPressed: _people.isEmpty ? null : _openAutoRunDialog,
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF0EA5E9),
+          foregroundColor: Colors.white,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        icon: const Icon(Icons.smart_toy_rounded, size: 17),
+        label: const Text(
+          'Chế Độ Tự Động (Chạy cả danh sách)',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+        ),
       ),
     );
   }
@@ -1526,6 +2387,8 @@ class _MainScreenState extends State<MainScreen> {
                     children: [
                       _buildAttendeeCard(isDesktop: true),
                       const SizedBox(height: 10),
+                      _buildAutoPilotCard(isDesktop: true),
+                      const SizedBox(height: 10),
                       _buildPhoneAndOtpCard(isDesktop: true),
                       const SizedBox(height: 10),
                       _buildHospitalAndSubmitCard(isDesktop: true),
@@ -1554,9 +2417,12 @@ class _MainScreenState extends State<MainScreen> {
                   padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(14),
-                    child: ColoredBox(
-                      color: Colors.white,
-                      child: _buildWebViewWidget(),
+                    child: RepaintBoundary(
+                      key: _webViewRepaintKey,
+                      child: ColoredBox(
+                        color: Colors.white,
+                        child: _buildWebViewWidget(),
+                      ),
                     ),
                   ),
                 ),
@@ -1878,9 +2744,12 @@ class _MainScreenState extends State<MainScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 10),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: ColoredBox(
-                  color: Colors.white,
-                  child: _buildWebViewWidget(),
+                child: RepaintBoundary(
+                  key: _webViewRepaintKey,
+                  child: ColoredBox(
+                    color: Colors.white,
+                    child: _buildWebViewWidget(),
+                  ),
                 ),
               ),
             ),
@@ -2824,6 +3693,8 @@ class _MainScreenState extends State<MainScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _buildAutoPilotCard(isDesktop: false),
+          const SizedBox(height: 4),
           _buildPhoneAndOtpCard(isDesktop: false),
           const SizedBox(height: 4),
           _buildHospitalAndSubmitCard(isDesktop: false),
@@ -3825,7 +4696,7 @@ class _PeopleEditorDialogState extends State<PeopleEditorDialog> {
                   OutlinedButton.icon(
                     onPressed: () {
                       setState(() {
-                        _people.insert(0, {
+                        _people.add({
                           'name': '',
                           'department': kDepartments.first,
                           'otherDepartment': '',
